@@ -14,3 +14,12 @@ DerivedData/
 *.dmg
 # misc
 /out/
+# Android
+android/**/build/
+android/.gradle/
+android/core/.gradle/
+android/.kotlin/
+android/core/.kotlin/
+android/local.properties
+*.apk
+*.jks

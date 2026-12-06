@@ -1,0 +1,188 @@
+package app.localfiles.ui
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Upload
+import androidx.compose.material.icons.outlined.VerifiedUser
+import androidx.compose.material.icons.outlined.WifiFind
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import app.localfiles.AppState
+import app.localfiles.LocalFilesApp
+import app.localfiles.core.PeerInfo
+import kotlinx.coroutines.launch
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun DevicesScreen(modifier: Modifier) {
+    val st = LocalFilesApp.state
+    val scope = rememberCoroutineScope()
+    val snack = remember { SnackbarHostState() }
+    var adding by remember { mutableStateOf(false) }
+    var addError by remember { mutableStateOf<String?>(null) }
+    var pinFor by remember { mutableStateOf<PeerInfo?>(null) }
+    var pinBusy by remember { mutableStateOf(false) }
+    var pinError by remember { mutableStateOf<String?>(null) }
+    var connecting by remember { mutableStateOf<String?>(null) }
+    val peers = st.discovery.peers.values.sortedBy { it.name.lowercase() }
+    st.trustedVersion // re-read trusted keys when they change
+
+    fun open(p: PeerInfo) {
+        connecting = p.id
+        scope.launch {
+            when (val r = st.connect(p)) {
+                is AppState.SignIn.Ok -> Nav.browse(p, r.client)
+                AppState.SignIn.NeedPin -> { pinError = null; pinFor = p }
+                is AppState.SignIn.Failed -> snack.showSnackbar(r.message)
+            }
+            connecting = null
+        }
+    }
+
+    Scaffold(
+        modifier = modifier,
+        topBar = {
+            TopAppBar(
+                title = { Text("Devices") },
+                actions = {
+                    IconButton({ st.discovery.refresh() }) { Icon(Icons.Outlined.Refresh, "Refresh") }
+                    IconButton({ st.discovery.scan() }, enabled = !st.discovery.scanning) { Icon(Icons.Outlined.WifiFind, "Scan network") }
+                    IconButton({ addError = null; adding = true }) { Icon(Icons.Outlined.Add, "Add by address") }
+                },
+            )
+        },
+        snackbarHost = { SnackbarHost(snack) },
+    ) { pad ->
+        Column(Modifier.padding(pad).fillMaxSize()) {
+            if (st.pendingShare.isNotEmpty()) {
+                Surface(color = MaterialTheme.colorScheme.primaryContainer, modifier = Modifier.fillMaxWidth()) {
+                    Row(Modifier.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Outlined.Upload, null)
+                        Spacer(Modifier.width(12.dp))
+                        Text("Pick a device, then the folder to send ${st.pendingShare.size} file${if (st.pendingShare.size == 1) "" else "s"} to.",
+                            Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                        IconButton({ st.pendingShare = emptyList() }) { Icon(Icons.Outlined.Close, "Cancel sending") }
+                    }
+                }
+            }
+            if (st.discovery.scanning) LinearProgressIndicator(Modifier.fillMaxWidth())
+            st.discovery.error?.let {
+                Text(it, Modifier.padding(16.dp), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+            }
+            if (peers.isEmpty()) {
+                EmptyState(Icons.Outlined.WifiFind, "Looking for devices…",
+                    "Open LocalFiles on your other devices and turn on sharing. They show up here when they're on the same Wi-Fi.\n\n" +
+                        "Not showing up? Tap Scan network, or add one by the address shown on it.")
+            } else {
+                LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    items(peers, key = { it.id }) { p ->
+                        DeviceCard(p, trusted = st.settings.peerKey(p.id) != null, busy = connecting == p.id, onClick = { open(p) },
+                            onForget = { st.forgetPeer(p); st.discovery.forget(p) })
+                    }
+                }
+            }
+        }
+    }
+
+    if (adding) {
+        var busy by remember { mutableStateOf(false) }
+        TextInputDialog("Add a device", "Address, like 192.168.1.20", confirm = if (busy) "Checking…" else "Add",
+            onDismiss = { adding = false }) { addr ->
+            busy = true
+            scope.launch {
+                val err = st.discovery.addManual(addr)
+                busy = false
+                if (err == null) adding = false else { adding = false; snack.showSnackbar(err) }
+            }
+        }
+    }
+
+    pinFor?.let { p ->
+        PinDialog(p.name, pinBusy, pinError, onDismiss = { pinFor = null }) { pin, rememberMe ->
+            pinBusy = true
+            scope.launch {
+                when (val r = st.login(p, pin, rememberMe)) {
+                    is AppState.SignIn.Ok -> { pinFor = null; Nav.browse(p, r.client) }
+                    is AppState.SignIn.Failed -> pinError = r.message
+                    else -> {}
+                }
+                pinBusy = false
+            }
+        }
+    }
+}
+
+@Composable
+private fun DeviceCard(p: PeerInfo, trusted: Boolean, busy: Boolean, onClick: () -> Unit, onForget: () -> Unit) {
+    var menu by remember { mutableStateOf(false) }
+    Card(
+        Modifier.fillMaxWidth().clickable(onClick = onClick),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+    ) {
+        Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.primaryContainer) {
+                Icon(platformIcon(p.platform), null, Modifier.padding(10.dp).size(28.dp), tint = MaterialTheme.colorScheme.onPrimaryContainer)
+            }
+            Spacer(Modifier.width(16.dp))
+            Column(Modifier.weight(1f)) {
+                Text(p.name, style = MaterialTheme.typography.titleMedium)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("${p.platformLabel} · ${p.address}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (trusted) {
+                        Spacer(Modifier.width(6.dp))
+                        Icon(Icons.Outlined.VerifiedUser, "Trusted", Modifier.size(14.dp), tint = MaterialTheme.colorScheme.primary)
+                    }
+                }
+            }
+            if (busy) CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
+            Box {
+                IconButton({ menu = true }) { Icon(Icons.Outlined.MoreVert, "More") }
+                DropdownMenu(menu, { menu = false }) {
+                    DropdownMenuItem({ Text(if (trusted) "Forget (ask for PIN next time)" else "Remove") }, { menu = false; onForget() })
+                }
+            }
+        }
+    }
+}
