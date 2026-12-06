@@ -25,6 +25,8 @@ struct LocalFilesApp: App {
         }
         #if os(macOS)
         .defaultSize(width: 900, height: 620)
+        #endif
+        #if os(macOS)
         WindowGroup("Device", id: "browser", for: String.self) { $peerId in
             if let id = peerId, let c = model.clients[id] {
                 BrowserView(client: c).environmentObject(model)

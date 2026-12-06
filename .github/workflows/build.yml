@@ -57,6 +57,9 @@ jobs:
 
   apple:
     runs-on: macos-15
+    defaults:
+      run:
+        shell: bash -eo pipefail {0}
     steps:
       - uses: actions/checkout@v4
       - name: Generate Xcode project
@@ -71,14 +74,14 @@ jobs:
         run: |
           cd apple
           xcodebuild test -project LocalFiles.xcodeproj -scheme LocalFiles-macOS -destination 'platform=macOS' \
-            CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO | xcbeautify || exit ${PIPESTATUS[0]}
+            CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO | xcbeautify --renderer github-actions
       - name: Build macOS app
         run: |
           cd apple
           xcodebuild -project LocalFiles.xcodeproj -scheme LocalFiles-macOS -configuration Release \
             -derivedDataPath build -destination 'generic/platform=macOS' \
             MARKETING_VERSION=${{ steps.v.outputs.version }} CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO \
-            ARCHS="arm64 x86_64" ONLY_ACTIVE_ARCH=NO build | xcbeautify || exit ${PIPESTATUS[0]}
+            ARCHS="arm64 x86_64" ONLY_ACTIVE_ARCH=NO build | xcbeautify --renderer github-actions
           APP=build/Build/Products/Release/LocalFiles.app
           codesign --force --deep --sign - "$APP"
           mkdir -p dmg && cp -R "$APP" dmg/ && ln -s /Applications dmg/Applications
@@ -89,7 +92,7 @@ jobs:
           cd apple
           xcodebuild -project LocalFiles.xcodeproj -scheme LocalFiles-iOS -configuration Release \
             -derivedDataPath build-ios -destination 'generic/platform=iOS' \
-            MARKETING_VERSION=${{ steps.v.outputs.version }} CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build | xcbeautify || exit ${PIPESTATUS[0]}
+            MARKETING_VERSION=${{ steps.v.outputs.version }} CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build | xcbeautify --renderer github-actions
           mkdir -p Payload && cp -R build-ios/Build/Products/Release-iphoneos/LocalFiles.app Payload/
           zip -qry ../out/LocalFiles-${{ steps.v.outputs.version }}-iOS-unsigned.ipa Payload
       - uses: actions/upload-artifact@v4
