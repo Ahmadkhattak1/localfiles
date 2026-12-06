@@ -158,7 +158,7 @@ fun TextInputDialog(title: String, label: String, initial: String = "", confirm:
         confirmButton = { TextButton({ onConfirm(text.trim()) }, enabled = text.isNotBlank()) { Text(confirm) } },
         dismissButton = { TextButton(onDismiss) { Text("Cancel") } },
     )
-    LaunchedEffect(Unit) { focus.requestFocus() }
+    LaunchedEffect(Unit) { kotlinx.coroutines.delay(150); runCatching { focus.requestFocus() } }
 }
 
 @Composable
@@ -191,7 +191,7 @@ fun PinDialog(deviceName: String, busy: Boolean, error: String?, onDismiss: () -
         confirmButton = { TextButton({ onConnect(pin, rememberMe) }, enabled = pin.isNotEmpty() && !busy) { Text("Connect") } },
         dismissButton = { TextButton(onDismiss, enabled = !busy) { Text("Cancel") } },
     )
-    LaunchedEffect(Unit) { focus.requestFocus() }
+    LaunchedEffect(Unit) { kotlinx.coroutines.delay(150); runCatching { focus.requestFocus() } }
 }
 
 @Composable

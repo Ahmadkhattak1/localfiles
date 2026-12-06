@@ -31,4 +31,8 @@ if ! adb shell pidof app.localfiles; then
 fi
 adb logcat -d -s AndroidRuntime:E > ../out/screens/release-crash-log.txt || true
 cat ../out/screens/release-crash-log.txt
+# Print the screenshots into the log too (base64), since artifact downloads aren't always reachable.
+for f in ../out/screens/lf-screens/*.png ../out/screens/*.png; do
+  [ -f "$f" ] && { echo "::group::screenshot $(basename "$f")"; echo "LFSHOT $(basename "$f") $(base64 -w0 "$f")"; echo "::endgroup::"; }
+done
 exit $status

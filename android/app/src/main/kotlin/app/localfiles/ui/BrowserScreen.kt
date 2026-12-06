@@ -126,7 +126,7 @@ fun BrowserScreen(m: BrowserModel) {
                         },
                         navigationIcon = { IconButton({ m.back() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Close search") } },
                     )
-                    LaunchedEffect(Unit) { searchFocus.requestFocus() }
+                    LaunchedEffect(Unit) { kotlinx.coroutines.delay(150); runCatching { searchFocus.requestFocus() } }
                 } else {
                     TopAppBar(
                         title = {
