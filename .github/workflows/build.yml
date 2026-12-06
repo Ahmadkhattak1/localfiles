@@ -77,7 +77,7 @@ jobs:
           mkdir -p /tmp/interop && printf 'hello from windows\n' > /tmp/interop/hello.txt
           dotnet build windows/LocalFiles.Cli -c Release
           nohup dotnet windows/LocalFiles.Cli/bin/Release/net8.0/localfiles-server.dll /tmp/interop 4321 47999 Interop > /tmp/interop.log 2>&1 &
-          for i in $(seq 1 30); do curl -sf localhost:47999/api/info && break; sleep 1; done
+          for i in $(seq 1 30); do curl -skf https://localhost:47999/api/info && break; sleep 1; done
       - name: Check Bonjour sees the C# server, and the C# browser sees Bonjour services
         continue-on-error: true
         run: |
@@ -88,9 +88,9 @@ jobs:
           cat /tmp/browse.txt
           grep -q "Interop" /tmp/browse.txt || echo "::warning::dns-sd did not see the C# service"
           # 2. The C# browser must find a service announced by Apple's mDNS stack.
-          mkdir -p /tmp/fake/api && printf '{"app":"localfiles","protocol":1,"id":"fake-mac","name":"Fake Mac","platform":"macos"}' > /tmp/fake/api/info
+          mkdir -p /tmp/fake/api && printf '{"app":"localfiles","protocol":2,"id":"fake-mac","name":"Fake Mac","platform":"macos"}' > /tmp/fake/api/info
           (cd /tmp/fake && nohup python3 -m http.server 48010 > /dev/null 2>&1 &)
-          (dns-sd -R "Fake Mac" _localfiles._tcp local. 48010 id=fake-mac > /dev/null 2>&1 &)
+          (dns-sd -R "Fake Mac" _localfiles._tcp local. 48010 id=fake-mac v=2 > /dev/null 2>&1 &)
           sleep 2
           dotnet windows/LocalFiles.Cli/bin/Release/net8.0/localfiles-server.dll --browse | tee /tmp/csbrowse.txt
           grep -q "found Fake Mac" /tmp/csbrowse.txt || echo "::warning::C# browser did not see the dns-sd service (runner VM; verified against Avahi locally)"
@@ -153,7 +153,7 @@ jobs:
   # Every push to main refreshes an unpublished draft release with the latest builds, for testing on real
   # devices before anything is published.
   test-build:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/native')
     needs: [windows, apple]
     runs-on: ubuntu-latest
     steps:

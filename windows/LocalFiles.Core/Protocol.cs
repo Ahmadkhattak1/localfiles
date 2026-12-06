@@ -7,7 +7,7 @@ namespace LocalFiles.Core;
 public static class Protocol
 {
     public const string AppId = "localfiles";
-    public const int Version = 1;
+    public const int Version = 2;
     public const int DefaultPort = 47862;
     public const string ServiceType = "_localfiles._tcp";
 
@@ -19,10 +19,12 @@ public static class Protocol
 }
 
 /// A device on the network running LocalFiles.
-public sealed record PeerInfo(string Id, string Name, string Platform, string Host, int Port, bool Manual = false)
+public sealed record PeerInfo(string Id, string Name, string Platform, string Host, int Port, bool Manual = false,
+    string Fingerprint = "", string[]? Features = null)
 {
+    public bool Has(string feature) => Features?.Contains(feature) == true;
     public string Address => Host.Contains(':') ? $"[{Host}]:{Port}" : $"{Host}:{Port}";
-    public Uri BaseUri => new UriBuilder("http", Host, Port).Uri;
+    public Uri BaseUri => new UriBuilder("https", Host, Port).Uri;
 
     public string PlatformLabel => Platform switch
     {
@@ -35,7 +37,7 @@ public sealed record PeerInfo(string Id, string Name, string Platform, string Ho
     };
 }
 
-public sealed record InfoResponse(string App, int Protocol, string Id, string Name, string Platform);
+public sealed record InfoResponse(string App, int Protocol, string Id, string Name, string Platform, string? Fingerprint, string[]? Features);
 
 /// One file or folder on a remote device. Path is relative to the shared folder, '/'-separated.
 public sealed class RemoteEntry
@@ -51,7 +53,7 @@ public sealed class RemoteEntry
     [JsonIgnore] public string ParentPath => Path.Contains('/') ? Path[..Path.LastIndexOf('/')] : "";
 }
 
-public sealed record RemoteRoot(string Id, string Name);
+public sealed record RemoteRoot(string Id, string Name, bool ReadOnly = false);
 
 public static class Format
 {

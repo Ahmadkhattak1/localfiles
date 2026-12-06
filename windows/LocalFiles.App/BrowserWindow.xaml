@@ -11,7 +11,8 @@
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
 
-        <!-- Toolbar -->
+        <!-- Toolbar + transfer bar -->
+        <StackPanel>
         <Border BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1" Padding="12,10" Background="{StaticResource Page}">
             <DockPanel>
                 <StackPanel DockPanel.Dock="Left" Orientation="Horizontal">
@@ -25,6 +26,16 @@
                     <Button x:Name="SendFilesButton" Content="Send files…" Click="SendFiles_Click"/>
                     <Button x:Name="SendFolderButton" Content="Send folder…" Click="SendFolder_Click"/>
                     <Button x:Name="NewFolderButton" Content="New folder" Click="NewFolder_Click"/>
+                    <Button x:Name="SyncButton" Content="Sync this folder…" Click="SyncFolder_Click" ToolTip="Keep a folder on this PC the same as this one"/>
+                    <Button x:Name="ClipboardButton" Click="Clipboard_Click" ToolTip="Clipboard sharing">
+                        <TextBlock FontFamily="{StaticResource Icons}" Text="&#xE77F;"/>
+                        <Button.ContextMenu>
+                            <ContextMenu>
+                                <MenuItem x:Name="GetClipItem" Header="Copy their clipboard to this PC" Click="GetClipboard_Click"/>
+                                <MenuItem x:Name="SendClipItem" Header="Send this PC's clipboard to them" Click="SendClipboard_Click"/>
+                            </ContextMenu>
+                        </Button.ContextMenu>
+                    </Button>
                     <CheckBox x:Name="HiddenBox" Content="Hidden files" VerticalAlignment="Center" Checked="Hidden_Changed" Unchecked="Hidden_Changed"/>
                 </StackPanel>
                 <Grid Margin="0,0,8,0">
@@ -34,11 +45,37 @@
                 </Grid>
             </DockPanel>
         </Border>
+        <Border x:Name="TransferBar" Visibility="Collapsed" Background="#EFF6FF" BorderBrush="#BFDBFE" BorderThickness="0,0,0,1" Padding="12,8">
+            <DockPanel>
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button x:Name="BarFolderButton" Content="Show in folder" Click="BarFolder_Click"/>
+                    <Button Content="View in Transfers" Style="{StaticResource Primary}" Click="BarTransfers_Click"/>
+                    <Button ToolTip="Hide" Click="BarClose_Click" Margin="0" Padding="8,4">
+                        <TextBlock FontFamily="{StaticResource Icons}" Text="&#xE711;" FontSize="10"/>
+                    </Button>
+                </StackPanel>
+                <TextBlock x:Name="BarIcon" FontFamily="{StaticResource Icons}" FontSize="18" Foreground="{StaticResource Accent}" VerticalAlignment="Center" Margin="0,0,12,0"/>
+                <StackPanel VerticalAlignment="Center" Margin="0,0,16,0">
+                    <TextBlock x:Name="BarText" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                    <TextBlock x:Name="BarSub" Style="{StaticResource Sub}" TextTrimming="CharacterEllipsis"/>
+                    <ProgressBar x:Name="BarProgress" Height="4" Margin="0,5,0,0" Maximum="100"/>
+                </StackPanel>
+            </DockPanel>
+        </Border>
+        </StackPanel>
 
         <!-- Breadcrumbs -->
         <Border Grid.Row="1" Padding="10,6" BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1">
             <DockPanel>
-                <Button x:Name="ClearSearch" DockPanel.Dock="Right" Content="Clear search" Click="ClearSearch_Click" Visibility="Collapsed" Margin="0"/>
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                    <Button x:Name="ClearSearch" Content="Clear search" Click="ClearSearch_Click" Visibility="Collapsed"/>
+                    <Border Style="{StaticResource SecurePill}" x:Name="SecureBadge" ToolTip="Everything LocalFiles sends (file lists, files, clipboard, the PIN check) is encrypted with TLS, so others on the network can't read it. Each device has its own certificate, and a trusted device is refused if its certificate ever changes. The PIN itself never crosses the network.">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock FontFamily="{StaticResource Icons}" Text="&#xE72E;" Foreground="#166534" FontSize="12" VerticalAlignment="Center" Margin="0,0,5,0"/>
+                            <TextBlock Text="Encrypted connection" Foreground="#166534" FontSize="12" FontWeight="SemiBold"/>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
                 <ItemsControl x:Name="Crumbs">
                     <ItemsControl.ItemsPanel>
                         <ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate>
@@ -55,8 +92,14 @@
             </DockPanel>
         </Border>
 
-        <!-- Files -->
-        <ListView x:Name="Files" Grid.Row="2" BorderThickness="0" SelectionMode="Extended"
+        <!-- Files and preview -->
+        <Grid Grid.Row="2">
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="*"/>
+            <ColumnDefinition Width="Auto"/>
+            <ColumnDefinition x:Name="PreviewColumn" Width="300"/>
+        </Grid.ColumnDefinitions>
+        <ListView x:Name="Files" BorderThickness="0" SelectionMode="Extended"
                   MouseDoubleClick="Files_DoubleClick" KeyDown="Files_KeyDown" SelectionChanged="Files_SelectionChanged">
             <ListView.View>
                 <GridView>
@@ -77,11 +120,36 @@
             </ListView.View>
             <ListView.ContextMenu>
                 <ContextMenu>
+                    <MenuItem Header="Open" Click="OpenFile_Click"/>
                     <MenuItem Header="Download" Click="Download_Click"/>
                     <MenuItem Header="Show in folder" Click="ShowInFolder_Click"/>
+                    <Separator/>
+                    <MenuItem x:Name="DeleteItem" Header="Delete" Click="Delete_Click"/>
                 </ContextMenu>
             </ListView.ContextMenu>
         </ListView>
+        <GridSplitter Grid.Column="1" Width="5" HorizontalAlignment="Stretch" Background="{StaticResource Line}"/>
+        <Border Grid.Column="2" Background="{StaticResource Page}">
+            <Grid Margin="14">
+                <TextBlock x:Name="PreviewHint" Text="Select a file to preview it" Foreground="{StaticResource Muted}" HorizontalAlignment="Center" VerticalAlignment="Center" TextWrapping="Wrap" TextAlignment="Center"/>
+                <DockPanel x:Name="PreviewPanel" Visibility="Collapsed">
+                    <StackPanel DockPanel.Dock="Bottom" Margin="0,10,0,0">
+                        <TextBlock x:Name="PreviewName" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                        <TextBlock x:Name="PreviewInfo" Style="{StaticResource Sub}" TextWrapping="Wrap" Margin="0,2,0,8"/>
+                        <StackPanel Orientation="Horizontal">
+                            <Button x:Name="PreviewOpen" Content="Open" Style="{StaticResource Primary}" Click="OpenFile_Click"/>
+                            <Button Content="Download" Click="Download_Click" Margin="0"/>
+                        </StackPanel>
+                    </StackPanel>
+                    <Grid>
+                        <Image x:Name="PreviewImage" Stretch="Uniform" StretchDirection="DownOnly" RenderOptions.BitmapScalingMode="HighQuality"/>
+                        <TextBlock x:Name="PreviewGlyph" FontFamily="{StaticResource Icons}" FontSize="72" Foreground="{StaticResource Muted}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        <ProgressBar x:Name="PreviewBusy" IsIndeterminate="True" Height="3" VerticalAlignment="Bottom" Visibility="Collapsed"/>
+                    </Grid>
+                </DockPanel>
+            </Grid>
+        </Border>
+        </Grid>
         <TextBlock x:Name="EmptyText" Grid.Row="2" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{StaticResource Muted}" TextWrapping="Wrap" MaxWidth="460" TextAlignment="Center"/>
         <ProgressBar x:Name="Busy" Grid.Row="2" IsIndeterminate="True" Height="3" VerticalAlignment="Top" Visibility="Collapsed"/>
         <Border x:Name="DropOverlay" Grid.Row="0" Grid.RowSpan="4" Background="#332563EB" BorderBrush="{StaticResource Accent}" BorderThickness="3" Visibility="Collapsed" IsHitTestVisible="False">

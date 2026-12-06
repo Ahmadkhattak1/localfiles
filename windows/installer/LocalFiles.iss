@@ -17,6 +17,7 @@ OutputDir=..\..\out
 Compression=lzma2/ultra64
 SolidCompression=yes
 WizardStyle=modern
+CloseApplications=force
 SetupIconFile=..\LocalFiles.App\app.ico
 UninstallDisplayIcon={app}\LocalFiles.exe
 ArchitecturesAllowed=x64compatible
@@ -28,6 +29,14 @@ Source: "..\..\out\win-x64\*"; DestDir: "{app}"; Flags: recursesubdirs ignorever
 [Icons]
 Name: "{autoprograms}\LocalFiles"; Filename: "{app}\LocalFiles.exe"
 Name: "{autodesktop}\LocalFiles"; Filename: "{app}\LocalFiles.exe"; Tasks: desktopicon
+; Right-click › Send to › LocalFiles
+Name: "{usersendto}\LocalFiles"; Filename: "{app}\LocalFiles.exe"; Parameters: "--send"
+
+[Registry]
+; Right-click a folder › Sync with LocalFiles (on Windows 11 it's under "Show more options")
+Root: HKCU; Subkey: "Software\Classes\Directory\shell\LocalFilesSync"; ValueType: string; ValueName: ""; ValueData: "Sync with LocalFiles"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\Directory\shell\LocalFilesSync"; ValueType: string; ValueName: "Icon"; ValueData: """{app}\LocalFiles.exe"""
+Root: HKCU; Subkey: "Software\Classes\Directory\shell\LocalFilesSync\command"; ValueType: string; ValueName: ""; ValueData: """{app}\LocalFiles.exe"" --sync ""%1"""
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked

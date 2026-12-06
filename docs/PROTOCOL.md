@@ -163,6 +163,10 @@ Sync is driven by the client. A sync pair is a local folder plus a server `root`
        `name (conflict <server name> <yyyy-mm-dd hhmm>).ext`, then both are uploaded/recorded
   3. Save the new state only for paths that finished.
 - Nothing is ever deleted on the first sync of a pair (no saved state yet); it only merges.
+- Quick sync (right-click a folder › "Sync with LocalFiles"): the client signs in (the server must trust it,
+  so sync can run without a PIN), takes the server's first root that isn't read-only, creates
+  `LocalFiles Sync/<local folder name>` in it with `/api/mkdir` (409 = already there, reuse it), and adds a
+  sync pair for that path. Nothing changes on the wire.
 
 ## 10. Thumbnails and previews
 
@@ -179,6 +183,19 @@ Sync is driven by the client. A sync pair is a local folder plus a server `root`
   `/api/roots` returns `clipboard: false`.
 - iOS can only read and write the clipboard while the app is in front; when it can't, it returns 409
   `"Open LocalFiles on the iPhone to use its clipboard"`.
+- Instant clipboard: while "Share clipboard" is on, an app watches its own clipboard and, as soon as the text
+  changes, `POST`s it to every device it is connected to (see "Staying connected") whose last `/api/roots`
+  said `clipboard: true`. To avoid ping-pong it never sends text it just received through `POST /api/clipboard`.
+  iOS doesn't send automatically (reading the clipboard shows a paste prompt there); it only receives.
+
+### Staying connected
+
+- An app stays signed in to every discovered device that trusts it (it has a `deviceKey` for it), and to any
+  device the user has open. It checks in every 15 s with `GET /api/roots` (which also refreshes the
+  `clipboard` flag) and signs in again on 401 or when the device's address/port changes.
+- A server shows a client as connected while it has made a signed-in request in the last 45 s.
+  Apps show each device as "Connected" (this app is signed in to it), "Connected to this device" (it is
+  signed in here), or both.
 
 ## 12. Platforms
 

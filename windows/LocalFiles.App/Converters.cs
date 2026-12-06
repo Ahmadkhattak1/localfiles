@@ -21,6 +21,25 @@ public sealed class PlatformGlyphConverter : IValueConverter
     public object ConvertBack(object value, Type t, object p, CultureInfo c) => throw new NotSupportedException();
 }
 
+/// "● Connected" status for a device card; re-evaluated when the list refreshes.
+public sealed class PeerStatusConverter : IValueConverter
+{
+    public object Convert(object value, Type t, object p, CultureInfo c)
+    {
+        if (value is not LocalFiles.Core.PeerInfo peer || App.State == null) return "";
+        if (p as string == "error") return App.State.LinkError(peer.Id) ?? "";
+        bool to = App.State.IsConnectedTo(peer.Id), from = App.State.IsConnectedFrom(peer.Id);
+        return (to, from) switch
+        {
+            (true, true) => "● Connected both ways",
+            (true, false) => "● Connected",
+            (false, true) => "● Connected to this PC",
+            _ => "",
+        };
+    }
+    public object ConvertBack(object value, Type t, object p, CultureInfo c) => throw new NotSupportedException();
+}
+
 public static class Glyphs
 {
     public static string ForFile(string name, bool dir)

@@ -3,7 +3,7 @@ import Foundation
 /// Wire protocol constants shared by every LocalFiles app (see docs/PROTOCOL.md).
 enum LFProtocol {
     static let appId = "localfiles"
-    static let version = 1
+    static let version = 2
     static let defaultPort: UInt16 = 47862
     static let serviceType = "_localfiles._tcp"
 
@@ -24,12 +24,16 @@ struct PeerInfo: Identifiable, Hashable, Codable {
     var host: String
     var port: Int
     var manual = false
+    var fingerprint = ""
+    var features: [String] = []
+
+    func has(_ feature: String) -> Bool { features.contains(feature) }
 
     var address: String { host.contains(":") ? "[\(host)]:\(port)" : "\(host):\(port)" }
 
     var baseURL: URL {
         var c = URLComponents()
-        c.scheme = "http"
+        c.scheme = "https"
         c.host = host
         c.port = port
         return c.url!
@@ -61,6 +65,8 @@ struct InfoResponse: Codable {
     let id: String
     let name: String
     let platform: String
+    let fingerprint: String?
+    let features: [String]?
 }
 
 /// One file or folder on a remote device. `path` is relative to the shared folder, '/'-separated.
@@ -95,6 +101,60 @@ struct RemoteEntry: Codable, Identifiable, Hashable {
 struct RemoteRoot: Codable, Identifiable, Hashable {
     var id: String
     var name: String
+    var readOnly: Bool = false
+
+    enum CodingKeys: String, CodingKey { case id, name, readOnly }
+    init(id: String, name: String, readOnly: Bool = false) { self.id = id; self.name = name; self.readOnly = readOnly }
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        readOnly = try c.decodeIfPresent(Bool.self, forKey: .readOnly) ?? false
+    }
+}
+
+/// A device that signed in with the PIN and asked to be remembered (docs/PROTOCOL.md section 5).
+struct TrustedDevice: Codable, Identifiable, Hashable {
+    var clientId: String
+    var clientName: String
+    var deviceKey: String
+    var addedAt: Date
+    var lastSeen: Date
+    var id: String { clientId }
+}
+
+/// A device we signed in to with "trust": its pinned certificate fingerprint and our device key.
+struct SavedPeer: Codable, Hashable {
+    var fingerprint: String
+    var deviceKey: String
+    var name: String
+}
+
+enum MimeTypes {
+    static func of(_ name: String) -> String {
+        switch (name as NSString).pathExtension.lowercased() {
+        case "jpg", "jpeg": return "image/jpeg"
+        case "png": return "image/png"
+        case "gif": return "image/gif"
+        case "heic": return "image/heic"
+        case "webp": return "image/webp"
+        case "mp4": return "video/mp4"
+        case "m4v": return "video/x-m4v"
+        case "mov": return "video/quicktime"
+        case "webm": return "video/webm"
+        case "mp3": return "audio/mpeg"
+        case "m4a": return "audio/mp4"
+        case "wav": return "audio/wav"
+        case "pdf": return "application/pdf"
+        case "txt": return "text/plain; charset=utf-8"
+        case "json": return "application/json"
+        case "zip": return "application/zip"
+        default: return "application/octet-stream"
+        }
+    }
+
+    static let previewable: Set<String> = ["jpg", "jpeg", "png", "gif", "bmp", "webp", "heic", "tif", "tiff",
+                                            "mp4", "mov", "m4v", "mkv", "avi", "webm", "pdf"]
 }
 
 enum Fmt {
