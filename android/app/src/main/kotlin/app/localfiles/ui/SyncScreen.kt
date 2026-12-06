@@ -28,22 +28,43 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import app.localfiles.LocalFilesApp
 import app.localfiles.Storage
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SyncScreen(modifier: Modifier) {
     val st = LocalFilesApp.state
     val sync = st.sync
-    Scaffold(modifier = modifier, topBar = { TopAppBar(title = { Text("Folder sync") }) }) { pad ->
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val snack = androidx.compose.runtime.remember { androidx.compose.material3.SnackbarHostState() }
+    var pickedPath by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf<String?>(null) }
+    val pickLocal = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocumentTree()) { uri ->
+        val p = uri?.let { Storage.treeToPath(it) }
+        if (uri != null && p == null) scope.launch { snack.showSnackbar("Pick a folder in this phone's storage") }
+        pickedPath = p
+    }
+    Scaffold(
+        modifier = modifier,
+        topBar = { TopAppBar(title = { Text("Folder sync") }) },
+        snackbarHost = { androidx.compose.material3.SnackbarHost(snack) },
+        floatingActionButton = {
+            androidx.compose.material3.ExtendedFloatingActionButton(
+                onClick = { if (Storage.hasAllFiles(st.app)) pickLocal.launch(null) else scope.launch { snack.showSnackbar("Allow file access under This phone first") } },
+                icon = { Icon(Icons.Outlined.Sync, null) }, text = { Text("Sync a folder") })
+        },
+    ) { pad ->
         if (sync.pairs.isEmpty()) {
             EmptyState(Icons.Outlined.Sync, "No synced folders",
                 "Keep a folder on this phone and a folder on another device the same, both ways.\n\n" +
-                    "Open a device under Devices, go into the folder you want, then choose ⋮ › Sync this folder with this phone and pick a folder here." +
+                    "Tap Sync a folder, pick a folder on this phone and a device: it's kept in \"LocalFiles Sync\" there. " +
+                    "Or open a device, go into a folder, and choose ⋮ › Sync this folder with this phone." +
                     if (!Storage.hasAllFiles(st.app)) "\n\nSync needs file access: turn it on under This phone." else "",
                 Modifier.padding(pad))
             return@Scaffold
@@ -82,5 +103,23 @@ fun SyncScreen(modifier: Modifier) {
                 }
             }
         }
+    }
+    pickedPath?.let { path ->
+        val trusted = st.discovery.peers.values.filter { st.settings.peerKey(it.id) != null }.sortedBy { it.name.lowercase() }
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { pickedPath = null },
+            title = { Text("Sync ${path.substringAfterLast('/')} with…") },
+            text = {
+                Column {
+                    if (trusted.isEmpty()) Text("No trusted device is on this network. Connect to one under Devices with \"Trust this device\" ticked.")
+                    for (p in trusted) TextButton({
+                        pickedPath = null
+                        scope.launch { st.sync.quickSync(path, p)?.let { snack.showSnackbar(it) } ?: snack.showSnackbar("Syncing with ${p.name} › LocalFiles Sync") }
+                    }, Modifier.fillMaxWidth()) { Text(p.name, Modifier.fillMaxWidth()) }
+                }
+            },
+            confirmButton = {},
+            dismissButton = { TextButton({ pickedPath = null }) { Text("Cancel") } },
+        )
     }
 }

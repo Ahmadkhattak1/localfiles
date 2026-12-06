@@ -117,7 +117,11 @@ fun DevicesScreen(modifier: Modifier) {
             } else {
                 LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     items(peers, key = { it.id }) { p ->
-                        DeviceCard(p, trusted = st.settings.peerKey(p.id) != null, busy = connecting == p.id, onClick = { open(p) },
+                        val status = listOfNotNull(
+                            "Connected".takeIf { st.connected[p.id] == true },
+                            "Connected to this phone".takeIf { p.id in st.connectedHere },
+                        ).joinToString(" · ")
+                        DeviceCard(p, trusted = st.settings.peerKey(p.id) != null, status = status, busy = connecting == p.id, onClick = { open(p) },
                             onForget = { st.forgetPeer(p); st.discovery.forget(p) })
                     }
                 }
@@ -154,7 +158,7 @@ fun DevicesScreen(modifier: Modifier) {
 }
 
 @Composable
-private fun DeviceCard(p: PeerInfo, trusted: Boolean, busy: Boolean, onClick: () -> Unit, onForget: () -> Unit) {
+private fun DeviceCard(p: PeerInfo, trusted: Boolean, status: String, busy: Boolean, onClick: () -> Unit, onForget: () -> Unit) {
     var menu by remember { mutableStateOf(false) }
     Card(
         Modifier.fillMaxWidth().clickable(onClick = onClick),
@@ -175,6 +179,7 @@ private fun DeviceCard(p: PeerInfo, trusted: Boolean, busy: Boolean, onClick: ()
                         Icon(Icons.Outlined.VerifiedUser, "Trusted", Modifier.size(14.dp), tint = MaterialTheme.colorScheme.primary)
                     }
                 }
+                if (status.isNotEmpty()) Text(status, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
             }
             if (busy) CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
             Box {

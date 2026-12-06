@@ -84,6 +84,7 @@ class AndroidHost(private val state: AppState) : ServerHost {
     }
 
     override fun writeClipboard(text: String): Boolean = onMain {
+        state.lastReceivedClip = text
         state.app.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("LocalFiles", text))
         true
     } ?: false

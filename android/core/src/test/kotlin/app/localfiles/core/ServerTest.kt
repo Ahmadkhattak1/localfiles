@@ -81,6 +81,7 @@ class ServerTest {
         assertEquals(401, assertFailsWith<PeerException> { c.login("0000", false) }.status)
         assertNull(c.login("1234", false))
         val roots = c.roots()
+        assertEquals(setOf("client-1"), server.connectedClientIds)
         assertEquals(listOf("r1", "r2"), roots.roots.map { it.id })
         assertTrue(roots.roots[1].readOnly)
         server.pin = "9999"

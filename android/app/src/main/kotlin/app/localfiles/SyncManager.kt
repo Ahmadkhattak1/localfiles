@@ -46,6 +46,34 @@ class SyncManager(private val st: AppState) {
         return p
     }
 
+    /**
+     * Quick sync: makes "LocalFiles Sync/<folder name>" in the device's first writable shared folder and
+     * syncs [localPath] with it. Returns null on success, else a message.
+     */
+    suspend fun quickSync(localPath: String, peer: app.localfiles.core.PeerInfo): String? {
+        val client = when (val r = st.connect(peer)) {
+            is AppState.SignIn.Ok -> r.client
+            AppState.SignIn.NeedPin -> return "Connect to ${peer.name} once with \"Trust this device\" ticked, then try again"
+            is AppState.SignIn.Failed -> return r.message
+        }
+        val name = File(localPath).name.ifEmpty { "Phone" }
+        return withContext(Dispatchers.IO) {
+            try {
+                val root = client.roots().roots.firstOrNull { !it.readOnly } ?: return@withContext "${peer.name} has no shared folder you can write to"
+                fun mk(path: String, n: String) {
+                    try { client.mkdir(root.id, path, n) } catch (e: app.localfiles.core.PeerException) { if (e.status != 409) throw e }
+                }
+                mk("", "LocalFiles Sync")
+                mk("LocalFiles Sync", name)
+                withContext(Dispatchers.Main) {
+                    if (pairs.none { it.peerId == peer.id && it.localPath == localPath && it.root == root.id && it.remotePath == "LocalFiles Sync/$name" })
+                        add(peer.id, peer.name, root.id, root.name, "LocalFiles Sync/$name", localPath)
+                }
+                null
+            } catch (e: Exception) { e.message ?: "Couldn't set up sync" }
+        }
+    }
+
     fun remove(p: SyncPair) {
         pairs.removeAll { it.id == p.id }; save()
         File(st.app.filesDir, "sync/${p.id}.json").delete()

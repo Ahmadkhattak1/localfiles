@@ -2,6 +2,7 @@ package app.localfiles
 
 import android.Manifest
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -55,9 +56,13 @@ class UiFlowTest {
         ui.waitUntilAtLeastOneExists(hasText("sunset.jpg"), 10_000)
         Screens.shot("05-folder")
         ui.onNodeWithText("sunset.jpg").performClick()
-        Thread.sleep(2500)
+        ui.waitUntilAtLeastOneExists(hasContentDescription("Download"), 10_000)
+        Thread.sleep(1500) // let the photo load
         Screens.shot("06-preview")
         ui.onNodeWithContentDescription("Back").performClick()
+        ui.waitUntilAtLeastOneExists(hasText("Shared"), 10_000)
+        ui.onNodeWithText("Shared").performClick() // breadcrumb: back to the top folder
+        ui.waitUntilAtLeastOneExists(hasText("hello.txt"), 10_000)
 
         ui.onNodeWithContentDescription("Search").performClick()
         ui.onNode(hasSetTextAction()).performTextInput("report")

@@ -79,7 +79,10 @@ class AppState(val app: Application) {
         scope.launch {
             if (settings.sharing) startSharing()
             sync.start()
+            stayConnected()
         }
+        app.getSystemService(android.content.ClipboardManager::class.java)
+            .addPrimaryClipChangedListener { onLocalClipboardChanged() }
     }
 
     fun log(m: String) {
@@ -149,7 +152,7 @@ class AppState(val app: Application) {
 
     // ---- signing in to other devices ------------------------------------------------------------
 
-    private val clients = HashMap<String, PeerClient>()
+    private val clients = java.util.concurrent.ConcurrentHashMap<String, PeerClient>()
 
     fun client(peer: PeerInfo): PeerClient? = clients[peer.id]?.takeIf { it.token != null }
 
@@ -187,6 +190,60 @@ class AppState(val app: Application) {
         } catch (e: Exception) {
             SignIn.Failed("Couldn't reach ${peer.name}: ${e.message}")
         }
+    }
+
+    // ---- staying connected (protocol v2, "Staying connected") ----------------------------------
+
+    /** Peer id → we are signed in and its last check-in worked. */
+    val connected = androidx.compose.runtime.mutableStateMapOf<String, Boolean>()
+    /** Peer ids whose last /api/roots said clipboard: true. */
+    private val clipboardPeers = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    /** Peer ids signed in to this phone's server in the last 45 s. */
+    var connectedHere by mutableStateOf<Set<String>>(emptySet())
+        private set
+
+    /** Stays signed in to every discovered device that trusts us, checking in every 15 s. */
+    private suspend fun stayConnected() {
+        while (true) {
+            connectedHere = server?.connectedClientIds ?: emptySet()
+            for (p in discovery.peers.values.toList()) {
+                val c = clients[p.id]
+                if (c != null && (c.peer.host != p.host || c.peer.port != p.port)) synchronized(clients) { clients.remove(p.id) }
+                if (clients[p.id] == null && settings.peerKey(p.id) == null) { connected.remove(p.id); continue }
+                val ok = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val client = clients[p.id]?.takeIf { it.token != null }
+                            ?: (connect(p) as? SignIn.Ok)?.client ?: return@runCatching false
+                        val roots = try { client.roots() } catch (e: PeerException) {
+                            if (e.status != 401) throw e
+                            client.token = null
+                            ((connect(p) as? SignIn.Ok)?.client ?: return@runCatching false).roots()
+                        }
+                        if (roots.clipboard) clipboardPeers.add(p.id) else clipboardPeers.remove(p.id)
+                        true
+                    }.getOrDefault(false)
+                }
+                if (ok) connected[p.id] = true else { connected.remove(p.id); clipboardPeers.remove(p.id) }
+            }
+            for (id in connected.keys.toList()) if (id !in discovery.peers) connected.remove(id)
+            kotlinx.coroutines.delay(15_000)
+        }
+    }
+
+    // ---- instant clipboard ------------------------------------------------------------------
+
+    /** Text that just arrived from another device, so it isn't sent straight back. */
+    @Volatile var lastReceivedClip: String? = null
+
+    private fun onLocalClipboardChanged() {
+        if (!settings.clipboardShare) return
+        val cm = app.getSystemService(android.content.ClipboardManager::class.java)
+        val text = runCatching { cm.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(app)?.toString() }.getOrNull()
+        if (text.isNullOrEmpty() || text == lastReceivedClip || text.length > 1024 * 1024) return
+        lastReceivedClip = null
+        val targets = clipboardPeers.filter { connected[it] == true }.mapNotNull { clients[it] }
+        if (targets.isEmpty()) return
+        scope.launchIO { for (c in targets) runCatching { c.setClipboard(text) } }
     }
 
     fun forgetPeer(peer: PeerInfo) {

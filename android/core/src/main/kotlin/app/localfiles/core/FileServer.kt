@@ -56,7 +56,9 @@ class FileServer(
     private val tempDir: File,
     trusted: List<TrustedDevice> = emptyList(),
 ) {
-    private class Session(val clientName: String, val address: String, val clientId: String?, val viaDevice: Boolean)
+    private class Session(val clientName: String, val address: String, val clientId: String?, val viaDevice: Boolean) {
+        @Volatile var lastSeen = System.currentTimeMillis()
+    }
     private class UploadSession(
         val id: String, val root: SharedRoot, val dirRel: String, val name: String, val size: Long,
         val mtime: Long?, val overwrite: Boolean, val temp: File,
@@ -87,7 +89,11 @@ class FileServer(
     val isRunning get() = running.get()
 
     val trusted: List<TrustedDevice> get() = trustedDevices.values.sortedBy { it.clientName.lowercase() }
-    val connectedClients: List<String> get() = sessions.values.map { "${it.clientName} (${it.address})" }.distinct()
+    private fun recent() = sessions.values.filter { System.currentTimeMillis() - it.lastSeen < 45_000 }
+    /** Clients that made a signed-in request in the last 45 seconds. */
+    val connectedClients: List<String> get() = recent().map { "${it.clientName} (${it.address})" }.distinct()
+    /** Device ids of those clients, so the UI can show "Connected to this device". */
+    val connectedClientIds: Set<String> get() = recent().mapNotNull { it.clientId }.toSet()
 
     fun removeTrusted(clientId: String) {
         trustedDevices.remove(clientId)
@@ -301,7 +307,9 @@ class FileServer(
     private fun authorize(req: HttpRequest): Session {
         val a = req.header("authorization")
         val tok = if (a != null && a.startsWith("Bearer ")) a.substring(7) else req.query["t"]
-        return tok?.let { sessions[it] } ?: throw HttpError(401, "PIN required")
+        val s = tok?.let { sessions[it] } ?: throw HttpError(401, "PIN required")
+        s.lastSeen = System.currentTimeMillis()
+        return s
     }
 
     // ---- path safety --------------------------------------------------------------------------
