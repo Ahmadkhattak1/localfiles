@@ -15,7 +15,7 @@ public sealed class Discovery : IDisposable
     readonly ConcurrentDictionary<string, byte> _probing = new();
     Mdns? _mdns;
     Timer? _requery;
-    (string Name, int Port)? _advert;
+    (string Name, int Port, string Fp)? _advert;
 
     public event Action? Changed;
     public string? LastError { get; private set; }
@@ -56,7 +56,7 @@ public sealed class Discovery : IDisposable
             m.Start();
             _mdns = m;
             if (m.LastError != null) { LastError = $"Automatic discovery unavailable ({m.LastError}). Use Add by IP or Scan network."; Raise(); }
-            if (_advert is { } a) m.Advertise(a.Name, a.Port, new() { ["id"] = _selfId });
+            if (_advert is { } a) m.Advertise(a.Name, a.Port, Txt(a.Fp));
             // Ask a few times early, then now and then, so devices that missed a query still show up.
             int tick = 0;
             _requery = new Timer(_ =>
@@ -79,6 +79,7 @@ public sealed class Discovery : IDisposable
     void OnResolved(Mdns.Instance inst, System.Net.IPAddress[] addrs)
     {
         if (inst.Txt.TryGetValue("id", out var id) && id == _selfId) return;
+        if (!inst.Txt.TryGetValue("v", out var v) || !int.TryParse(v, out var ver) || ver < 2) return;
         if (_instanceToId.ContainsKey(inst.FullName) || !_probing.TryAdd(inst.FullName, 0)) return;
         _ = Task.Run(async () =>
         {
@@ -99,11 +100,13 @@ public sealed class Discovery : IDisposable
     }
 
     /// Starts (or updates) announcing this device.
-    public void Announce(string name, int port)
+    public void Announce(string name, int port, string fingerprint)
     {
-        _advert = (name, port);
-        try { _mdns?.Advertise(name, port, new() { ["id"] = _selfId }); } catch { }
+        _advert = (name, port, fingerprint);
+        try { _mdns?.Advertise(name, port, Txt(fingerprint)); } catch { }
     }
+
+    Dictionary<string, string> Txt(string fp) => new() { ["id"] = _selfId, ["fp"] = fp, ["v"] = Protocol.Version.ToString() };
 
     public void StopAnnouncing()
     {

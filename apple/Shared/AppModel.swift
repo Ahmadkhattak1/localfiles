@@ -1,5 +1,9 @@
 import Foundation
+import Security
 import SwiftUI
+#if os(macOS)
+import AppKit
+#endif
 #if os(iOS)
 import UIKit
 #endif
@@ -43,9 +47,40 @@ struct Settings {
         set { d.set(newValue, forKey: "sharing") }
     }
 
-    static var allowUploads: Bool {
-        get { d.object(forKey: "allowUploads") as? Bool ?? true }
-        set { d.set(newValue, forKey: "allowUploads") }
+    static var clipboardEnabled: Bool {
+        get { d.bool(forKey: "clipboardEnabled") }
+        set { d.set(newValue, forKey: "clipboardEnabled") }
+    }
+
+    static var readOnlyFolders: [String] {
+        get { d.stringArray(forKey: "readOnlyFolders") ?? [] }
+        set { d.set(newValue, forKey: "readOnlyFolders") }
+    }
+
+    private static func load<T: Decodable>(_ key: String, _ fallback: T) -> T {
+        guard let data = d.data(forKey: key), let v = try? JSONDecoder().decode(T.self, from: data) else { return fallback }
+        return v
+    }
+
+    private static func save<T: Encodable>(_ key: String, _ v: T) {
+        if let data = try? JSONEncoder().encode(v) { d.set(data, forKey: key) }
+    }
+
+    /// Devices that may sign in here without the PIN.
+    static var trustedDevices: [TrustedDevice] {
+        get { load("trustedDevices", []) }
+        set { save("trustedDevices", newValue) }
+    }
+
+    /// Devices we signed in to with "trust", by device id.
+    static var savedPeers: [String: SavedPeer] {
+        get { load("savedPeers", [:]) }
+        set { save("savedPeers", newValue) }
+    }
+
+    static var syncPairs: [SyncPair] {
+        get { load("syncPairs", []) }
+        set { save("syncPairs", newValue) }
     }
 
     static var showHidden: Bool {
@@ -69,10 +104,6 @@ struct Settings {
         set { d.set(newValue, forKey: "manualPeers") }
     }
 
-    static var savedPins: [String: String] {
-        get { d.dictionary(forKey: "savedPins") as? [String: String] ?? [:] }
-        set { d.set(newValue, forKey: "savedPins") }
-    }
 
     static var documentsURL: URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -138,21 +169,146 @@ final class AppModel: ObservableObject {
     @Published var port: UInt16 = 0
     @Published var deviceName = Settings.deviceName
     @Published var pin = Settings.pin
-    @Published var allowUploads = Settings.allowUploads
+    @Published var clipboardEnabled = Settings.clipboardEnabled
+    @Published var readOnlyFolders = Settings.readOnlyFolders
+    @Published var trusted = Settings.trustedDevices
+    @Published var savedPeers = Settings.savedPeers
+    @Published var syncPairs = Settings.syncPairs
+    @Published var syncing = false
+    /// Files handed to the app (Share menu, Services, Open With) waiting for the user to pick a device.
+    @Published var pendingSend: [URL] = []
     @Published var sharedFolders = Settings.sharedFolders
     @Published var activity: [String] = []
     @Published var connectedClients: [String] = []
     @Published var transfers: [Transfer] = []
     @Published var addresses: [String] = []
+    /// Devices this one is signed in to right now (checked every 15 s).
+    @Published var connectedTo: Set<String> = []
+    /// Devices signed in to this one right now.
+    @Published var connectedFrom: [FileServer.ActiveClient] = []
+    /// A folder handed over by Finder's Services › Sync with LocalFiles, waiting for a device to be picked.
+    @Published var pendingSyncFolder: URL?
+    /// Set to switch the main window to a tab (e.g. "View in Transfers" from a device window).
+    @Published var requestedTab: AppTab?
+    private var peerClipboard: [String: Bool] = [:]
+    /// Why a trusted device on the network isn't connected, by device id.
+    @Published var linkErrors: [String: String] = [:]
+    private var linkTimer: Timer?
+    private var linking = false
+    #if os(macOS)
+    private var clipTimer: Timer?
+    private var clipChangeCount = NSPasteboard.general.changeCount
+    private var lastClip: String?
+    #endif
 
     init() {
         discovery = Discovery(selfId: Settings.deviceId)
     }
 
+    private var identity: (identity: SecIdentity, cert: Data, fingerprint: String)?
+    private var syncTimer: Timer?
+
     func start() {
         discovery.start()
         for m in Settings.manualPeers { Task { _ = await discovery.addManual(m) } }
         if Settings.sharingEnabled { startSharing() }
+        syncTimer?.invalidate()
+        syncTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
+            Task { @MainActor in await self?.syncAll() }
+        }
+        Task { try? await Task.sleep(nanoseconds: 8_000_000_000); await syncAll() }
+        linkTimer?.invalidate()
+        linkTimer = Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { [weak self] _ in
+            Task { @MainActor in await self?.maintainLinks() }
+        }
+        Task { try? await Task.sleep(nanoseconds: 2_000_000_000); await maintainLinks() }
+        #if os(macOS)
+        clipTimer?.invalidate()
+        clipTimer = Timer.scheduledTimer(withTimeInterval: 0.3, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.checkClipboard() }
+        }
+        #endif
+    }
+
+    // MARK: connections and clipboard
+    // The app stays signed in to every trusted device on the network. That keeps "Connected"
+    // honest (a check-in every 15 s) and lets copied text go across instantly.
+
+    func maintainLinks() async {
+        guard !linking else { return }
+        linking = true
+        defer {
+            linking = false
+            connectedTo = Set(clients.keys)
+            connectedFrom = server?.activeClients() ?? []
+            connectedClients = server?.connectedClients ?? []
+        }
+        let peers = discovery.peers
+        // Drop sessions to devices that left the network.
+        for id in clients.keys where !peers.contains(where: { $0.id == id }) { clients[id] = nil; peerClipboard[id] = nil }
+        for p in peers {
+            var c = clients[p.id]
+            if let existing = c, existing.peer.host != p.host || existing.peer.port != p.port { clients[p.id] = nil; c = nil }
+            if c == nil {
+                guard savedPeers[p.id] != nil else { linkErrors[p.id] = nil; continue }
+                do { c = try await connectSilently(p) } catch {
+                    linkErrors[p.id] = "Can't connect: check that it's on and its firewall allows LocalFiles"
+                    continue
+                }
+                if c == nil { linkErrors[p.id] = "Can't sign in: open it once and enter its PIN"; continue }
+            }
+            guard let c else { continue }
+            do {
+                let (_, clip) = try await c.roots() // also the check-in
+                peerClipboard[p.id] = clip
+                linkErrors[p.id] = nil
+            } catch {
+                clients[p.id] = nil
+                peerClipboard[p.id] = nil
+                linkErrors[p.id] = "Can't connect: check that it's on and its firewall allows LocalFiles"
+            }
+        }
+    }
+
+    var clipboardTargets: Int { clients.keys.filter { peerClipboard[$0] == true }.count }
+
+    #if os(macOS)
+    private func checkClipboard() {
+        let pb = NSPasteboard.general
+        guard pb.changeCount != clipChangeCount else { return }
+        clipChangeCount = pb.changeCount
+        guard clipboardEnabled, let text = pb.string(forType: .string), !text.isEmpty else { return }
+        guard text != lastClip, text != Clip.lastFromRemote, text.utf8.count <= 1 << 20 else { lastClip = text; return }
+        lastClip = text
+        for (id, c) in clients where peerClipboard[id] == true {
+            Task { try? await c.setClipboard(text) }
+        }
+    }
+    #endif
+
+    // MARK: quick sync (Finder › Services › Sync with LocalFiles)
+
+    static let syncFolderName = "LocalFiles Sync"
+
+    /// Creates "LocalFiles Sync/<folder>" on the device and keeps it in step with the local folder.
+    func quickSync(_ local: URL, with c: PeerClient) async throws {
+        let path = local.standardizedFileURL.path
+        if syncPairs.contains(where: { $0.localPath == path }) { throw PeerError(status: 0, message: "That folder is already being synced.") }
+        guard savedPeers[c.peer.id] != nil else {
+            throw PeerError(status: 0, message: "To sync, \(c.peer.name) has to trust this device. Try again and turn on \"Trust this device\" when it asks for the PIN.")
+        }
+        let (roots, _) = try await c.roots()
+        guard let root = roots.first(where: { !$0.readOnly }) else {
+            throw PeerError(status: 0, message: "\(c.peer.name) has no shared folder that accepts changes (they're all read-only).")
+        }
+        do { _ = try await c.mkdir(root: root.id, path: "", name: Self.syncFolderName) } catch let e as PeerError where e.status == 409 {}
+        let name = local.lastPathComponent.isEmpty ? "Folder" : local.lastPathComponent
+        var remote: String
+        do { remote = try await c.mkdir(root: root.id, path: Self.syncFolderName, name: name) } catch let e as PeerError where e.status == 409 {
+            remote = "\(Self.syncFolderName)/\(name)"
+        }
+        remote = remote.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        addSyncPair(SyncPair(localPath: path, peerId: c.peer.id, peerName: c.peer.name, root: root.id, rootName: root.name, remotePath: remote))
     }
 
     /// iOS stops listeners in the background; call when the app becomes active again.
@@ -172,14 +328,32 @@ final class AppModel: ObservableObject {
             var unique = name
             var n = 2
             while !used.insert(unique).inserted { unique = "\(name) (\(n))"; n += 1 }
-            return SharedRoot(id: "r\(i)", name: unique, url: url)
+            return SharedRoot(id: "r\(i)", name: unique, url: url, readOnly: readOnlyFolders.contains(path))
         }
     }
 
     func startSharing() {
         serverError = nil
         server?.stop()
-        let s = FileServer(deviceId: deviceId, deviceName: deviceName, pin: pin, roots: roots(), allowUploads: allowUploads)
+        if identity == nil {
+            do { identity = try Identity.loadOrCreate(deviceId: deviceId) } catch {
+                serverError = "Could not create this device's certificate: \(error.localizedDescription)"
+                return
+            }
+        }
+        let s = FileServer(deviceId: deviceId, deviceName: deviceName, pin: pin, roots: roots(),
+                           identity: identity!.identity, fingerprint: identity!.fingerprint)
+        s.trustedDevices = trusted
+        s.clipboardEnabled = clipboardEnabled
+        s.clipboardRead = Clip.read
+        s.clipboardWrite = Clip.write
+        s.onTrustedChange = { [weak self, weak s] in
+            Task { @MainActor in
+                guard let self, let s else { return }
+                self.trusted = s.trustedDevices
+                Settings.trustedDevices = self.trusted
+            }
+        }
         s.onActivity = { [weak self] m in
             Task { @MainActor in
                 guard let self else { return }
@@ -227,10 +401,121 @@ final class AppModel: ObservableObject {
         connectedClients = []
     }
 
-    func setAllowUploads(_ v: Bool) {
-        allowUploads = v
-        Settings.allowUploads = v
-        server?.allowUploads = v
+    func setClipboardEnabled(_ v: Bool) {
+        clipboardEnabled = v
+        Settings.clipboardEnabled = v
+        server?.clipboardEnabled = v
+    }
+
+    func setReadOnly(_ folder: String, _ v: Bool) {
+        readOnlyFolders.removeAll { $0 == folder }
+        if v { readOnlyFolders.append(folder) }
+        Settings.readOnlyFolders = readOnlyFolders
+        server?.roots = roots()
+    }
+
+    func removeTrusted(_ clientId: String) {
+        server?.removeTrusted(clientId)
+        trusted.removeAll { $0.clientId == clientId }
+        Settings.trustedDevices = trusted
+    }
+
+    // MARK: signing in to other devices
+
+    /// Signs in with the saved device key, if this device trusts us. Returns nil if there's no key.
+    /// Throws PeerError 495 if the device's identity changed.
+    func connectSilently(_ p: PeerInfo) async throws -> PeerClient? {
+        guard let saved = savedPeers[p.id] else { return nil }
+        let c = PeerClient(peer: p, clientName: deviceName, clientId: deviceId, pinnedFingerprint: saved.fingerprint)
+        do {
+            try await c.login(deviceKey: saved.deviceKey)
+            clients[p.id] = c
+            return c
+        } catch let e as PeerError where e.status == 401 {
+            forgetSavedPeer(p.id)
+            return nil
+        }
+    }
+
+    /// Signs in with the PIN (and, with remember, saves the key so next time needs no PIN).
+    func login(_ p: PeerInfo, pin: String, remember: Bool) async throws -> PeerClient {
+        let c = PeerClient(peer: p, clientName: deviceName, clientId: deviceId)
+        let key = try await c.login(pin: pin, remember: remember)
+        if remember, let key, let fp = c.fingerprint {
+            savedPeers[p.id] = SavedPeer(fingerprint: fp, deviceKey: key, name: p.name)
+            Settings.savedPeers = savedPeers
+        }
+        clients[p.id] = c
+        return c
+    }
+
+    func forgetSavedPeer(_ id: String) {
+        savedPeers[id] = nil
+        Settings.savedPeers = savedPeers
+    }
+
+    // MARK: folder sync
+
+    func addSyncPair(_ p: SyncPair) {
+        syncPairs.append(p)
+        Settings.syncPairs = syncPairs
+        Task { await syncAll(only: p.id) }
+    }
+
+    func removeSyncPair(_ id: String) {
+        syncPairs.removeAll { $0.id == id }
+        Settings.syncPairs = syncPairs
+        try? FileManager.default.removeItem(at: SyncEngine.statePath(id))
+    }
+
+    func setSyncEnabled(_ id: String, _ on: Bool) {
+        guard let i = syncPairs.firstIndex(where: { $0.id == id }) else { return }
+        syncPairs[i].enabled = on
+        Settings.syncPairs = syncPairs
+        if on { Task { await syncAll(only: id) } }
+    }
+
+    private var syncClients: [String: PeerClient] = [:]
+
+    /// Runs every enabled sync pair whose device is on the network (or just one).
+    func syncAll(only: String? = nil) async {
+        guard !syncing else { return }
+        syncing = true
+        defer { syncing = false; Settings.syncPairs = syncPairs }
+        for pair in syncPairs where pair.enabled && (only == nil || pair.id == only) {
+            func setResult(_ r: String, synced: Bool = false) {
+                guard let i = syncPairs.firstIndex(where: { $0.id == pair.id }) else { return }
+                syncPairs[i].lastResult = r
+                if synced { syncPairs[i].lastSync = Date() }
+            }
+            guard let peer = discovery.peers.first(where: { $0.id == pair.peerId }) else {
+                setResult("Waiting for \(pair.peerName) to be on the network"); continue
+            }
+            guard savedPeers[peer.id] != nil else {
+                setResult("Open \(pair.peerName) once and choose to trust this device, so it can sync without the PIN"); continue
+            }
+            do {
+                var c = syncClients[peer.id]
+                if c == nil || c!.peer.host != peer.host || c!.peer.port != peer.port {
+                    c = try await connectSilently(peer)
+                    syncClients[peer.id] = c
+                }
+                guard let client = c else { setResult("Couldn't sign in to \(pair.peerName)"); continue }
+                let current = syncPairs.first { $0.id == pair.id } ?? pair
+                let summary: SyncSummary
+                do {
+                    summary = try await SyncEngine.run(current, client: client, statePath: SyncEngine.statePath(pair.id))
+                } catch let e as PeerError where e.status == 401 {
+                    // The other device restarted: sign in again once.
+                    guard let again = try await connectSilently(peer) else { throw e }
+                    syncClients[peer.id] = again
+                    summary = try await SyncEngine.run(current, client: again, statePath: SyncEngine.statePath(pair.id))
+                }
+                setResult(summary.description, synced: true)
+            } catch {
+                setResult("Failed: \(error.localizedDescription)")
+            }
+        }
     }
 
     func setSharedFolders(_ f: [String]) {
@@ -252,6 +537,19 @@ final class AppModel: ObservableObject {
     }
 
     // MARK: transfers
+
+    /// Sends files to the first writable shared folder on a device that's already signed in.
+    func send(_ urls: [URL], to c: PeerClient) async -> String? {
+        do {
+            let (roots, _) = try await c.roots()
+            guard let r = roots.first(where: { !$0.readOnly }) else { return "\(c.peer.name) isn't accepting files: its shared folders are read-only." }
+            let ts = await upload(c, root: r.id, dir: "", urls: urls)
+            if let f = ts.first(where: { $0.state == .failed }) { return "Sending failed: \(f.error ?? "")" }
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
+    }
 
     var activeTransfers: Int { transfers.filter { $0.state == .running }.count }
 
@@ -397,3 +695,6 @@ final class AppModel: ObservableObject {
         return t
     }
 }
+
+/// The main window's sections.
+enum AppTab: Hashable { case devices, share, transfers, sync }

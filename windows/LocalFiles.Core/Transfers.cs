@@ -47,6 +47,14 @@ public sealed class Transfer : INotifyPropertyChanged
 public sealed class TransferManager(Settings settings, SynchronizationContext? ui)
 {
     public ObservableCollection<Transfer> Items { get; } = [];
+    /// At most 4 files move at once (docs/PROTOCOL.md section 7).
+    readonly SemaphoreSlim _slots = new(4, 4);
+
+    async Task Slot(Func<Task> job, CancellationToken ct)
+    {
+        await _slots.WaitAsync(ct);
+        try { await job(); } finally { _slots.Release(); }
+    }
 
     void OnUi(Action a) { if (ui != null) ui.Post(_ => a(), null); else a(); }
 
@@ -93,7 +101,7 @@ public sealed class TransferManager(Settings settings, SynchronizationContext? u
         {
             if (!e.IsDir)
             {
-                await c.DownloadAsync(root, e.Path, dest, ProgressFor(t), t.Cts.Token);
+                await Slot(() => c.DownloadAsync(root, e.Path, dest, ProgressFor(t), t.Cts.Token), t.Cts.Token);
                 return;
             }
             var files = new List<RemoteEntry>();
@@ -105,15 +113,25 @@ public sealed class TransferManager(Settings settings, SynchronizationContext? u
                 foreach (var x in await c.ListAsync(root, d, t.Cts.Token))
                     if (x.IsDir) queue.Enqueue(x.Path); else files.Add(x);
             }
-            long total = files.Sum(f => f.Size), before = 0;
-            foreach (var f in files)
-            {
-                await c.DownloadAsync(root, f.Path, Path.Combine(dest, RelUnder(e.Path, f.Path)), ProgressFor(t, before, total), t.Cts.Token);
-                before += f.Size;
-            }
+            long total = files.Sum(f => f.Size);
+            var agg = new Aggregate(t, total);
+            await Task.WhenAll(files.Select(f => Slot(() =>
+                c.DownloadAsync(root, f.Path, Path.Combine(dest, RelUnder(e.Path, f.Path)), agg.For(f.Path), t.Cts.Token), t.Cts.Token)));
             t.Report(total, total);
         });
         return t;
+    }
+
+    /// Adds up progress from several files moving at once.
+    sealed class Aggregate(Transfer t, long total)
+    {
+        readonly Dictionary<string, long> _parts = [];
+        public IProgress<(long, long)> For(string key) => new Progress<(long done, long total)>(p =>
+        {
+            long sum;
+            lock (_parts) { _parts[key] = p.done; sum = _parts.Values.Sum(); }
+            t.Report(sum, total);
+        });
     }
 
     static string RelUnder(string basePath, string full)
@@ -129,7 +147,7 @@ public sealed class TransferManager(Settings settings, SynchronizationContext? u
     async Task<Transfer> UploadFileAsync(PeerClient c, string root, string remoteDir, string path)
     {
         var t = New(Path.GetFileName(path), false, c.Peer.Name, path);
-        await Run(t, () => c.UploadAsync(root, remoteDir, path, null, ProgressFor(t), t.Cts.Token));
+        await Run(t, () => Slot(() => c.UploadAsync(root, remoteDir, path, null, ProgressFor(t), t.Cts.Token), t.Cts.Token));
         return t;
     }
 
@@ -146,8 +164,10 @@ public sealed class TransferManager(Settings settings, SynchronizationContext? u
                 catch (PeerException ex) when (ex.Status == 409 && i < 100) { }
             }
             var files = Directory.EnumerateFiles(localDir, "*", new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true }).ToList();
-            long total = files.Sum(f => new FileInfo(f).Length), before = 0;
+            long total = files.Sum(f => new FileInfo(f).Length);
+            var agg = new Aggregate(t, total);
             var made = new HashSet<string>();
+            var jobs = new List<Task>();
             foreach (var f in files)
             {
                 var relDir = Path.GetRelativePath(localDir, Path.GetDirectoryName(f)!);
@@ -164,10 +184,10 @@ public sealed class TransferManager(Settings settings, SynchronizationContext? u
                         remote = next;
                     }
                 }
-                var len = new FileInfo(f).Length;
-                await c.UploadAsync(root, remote, f, null, ProgressFor(t, before, total), t.Cts.Token);
-                before += len;
+                var dir = remote;
+                jobs.Add(Slot(() => c.UploadAsync(root, dir, f, null, agg.For(f), t.Cts.Token), t.Cts.Token));
             }
+            await Task.WhenAll(jobs);
             t.Report(total, total);
         });
         return t;

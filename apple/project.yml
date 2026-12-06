@@ -44,6 +44,24 @@ targets:
         NSDownloadsFolderUsageDescription: LocalFiles saves downloaded files here, and your other devices can browse it when you share it.
         NSRemovableVolumesUsageDescription: Your other devices can browse this drive when you share it.
         NSNetworkVolumesUsageDescription: Your other devices can browse this drive when you share it.
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: Any file
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            LSItemContentTypes: [public.item, public.folder]
+        NSServices:
+          - NSMenuItem:
+              default: Send with LocalFiles
+            NSMessage: sendFiles
+            NSPortName: LocalFiles
+            NSSendFileTypes: [public.item]
+            NSRequiredContext: {}
+          - NSMenuItem:
+              default: Sync with LocalFiles
+            NSMessage: syncFolder
+            NSPortName: LocalFiles
+            NSSendFileTypes: [public.folder]
+            NSRequiredContext: {}
     # Not sandboxed: LocalFiles shares real folders the user picks (e.g. the home folder).
     entitlements:
       path: macOS/LocalFiles.entitlements
@@ -78,6 +96,11 @@ targets:
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
         UIFileSharingEnabled: true
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: Any file
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            LSItemContentTypes: [public.item, public.content, public.data]
         LSSupportsOpeningDocumentsInPlace: true
         NSPhotoLibraryUsageDescription: Pick photos and videos to send to your other devices.
 

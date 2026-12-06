@@ -93,7 +93,10 @@ final class Discovery: ObservableObject {
 
     /// Connects to the Bonjour service just long enough to learn its address, then asks it who it is.
     private func resolve(_ r: NWBrowser.Result) {
-        if case let .bonjour(txt) = r.metadata, txt["id"] == selfId { return }
+        if case let .bonjour(txt) = r.metadata {
+            if txt["id"] == selfId { return }
+            if (txt["v"].flatMap { Int($0) } ?? 0) < 2 { return } // an older, incompatible version
+        }
         let k = key(r.endpoint)
         guard !resolving.contains(k), serviceToId[k] == nil else { return }
         resolving.insert(k)

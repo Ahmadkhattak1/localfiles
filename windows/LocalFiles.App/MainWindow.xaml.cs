@@ -18,7 +18,7 @@ public partial class MainWindow : Window
         ActivityList.ItemsSource = S.Activity;
         NameBox.Text = S.Settings.DeviceName;
         PinBox.Text = S.Settings.Pin;
-        AllowUploads.IsChecked = S.Settings.AllowUploads;
+        ClipboardBox.IsChecked = S.Settings.ClipboardEnabled;
         S.Changed += Refresh;
         S.Peers.CollectionChanged += (_, _) => Refresh();
         S.Transfers.Items.CollectionChanged += (_, _) => Refresh();
@@ -45,10 +45,47 @@ public partial class MainWindow : Window
         AddressText.Text = S.Sharing
             ? string.Join("\n", Discovery.LocalAddresses().Select(a => $"{a}:{S.Port}"))
             : "Shown when sharing is on";
-        FolderList.ItemsSource = S.Settings.SharedFolders.ToList();
+        FolderList.ItemsSource = S.Settings.SharedFolders.Select(f => new FolderRow(f, S.IsReadOnly(f))).ToList();
+        var trusted = S.TrustedDevices.OrderByDescending(t => t.LastSeen).Select(t => new TrustedRow(t.ClientId, t.ClientName, t.LastSeen.ToLocalTime())).ToList();
+        TrustedList.ItemsSource = trusted;
+        NoTrusted.Visibility = trusted.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        var pairs = S.Settings.SyncPairs.Select(p => new SyncRow(p)).ToList();
+        SyncList.ItemsSource = pairs;
+        NoSync.Visibility = pairs.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        SyncNowButton.IsEnabled = !S.Syncing && pairs.Count > 0;
+        SyncNowButton.Content = S.Syncing ? "Syncing…" : "Sync now";
         var clients = S.ConnectedClients;
-        ClientList.ItemsSource = clients.Count == 0 ? new[] { "None yet" } : clients;
+        ClientList.ItemsSource = clients.Count == 0 ? new[] { "Nobody right now" } : clients;
+        PeerList.Items.Refresh(); // re-evaluates the "Connected" badges
+        var incoming = S.IncomingOnly;
+        IncomingCard.Visibility = incoming.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        IncomingText.Text = string.Join(", ", incoming.Select(c => $"{c.Name} ({c.Address})"));
+        if (S.Peers.Count == 0 && incoming.Count > 0) NoDevices.Visibility = Visibility.Collapsed;
+        var lines = new List<string>();
+        foreach (var p in S.Peers)
+        {
+            bool to = S.IsConnectedTo(p.Id), from = S.IsConnectedFrom(p.Id);
+            if (to && from) lines.Add($"{p.Name}  ⇄  this PC");
+            else if (to) lines.Add($"This PC  →  {p.Name}");
+            else if (from) lines.Add($"{p.Name}  →  this PC");
+        }
+        lines.AddRange(incoming.Select(c => $"{c.Name}  →  this PC"));
+        if (lines.Count > 0 && S.Settings.ClipboardEnabled && S.ClipboardTargets > 0) lines.Add("Clipboard is shared: copy on one, paste on the other.");
+        ConnectedCard.Visibility = lines.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        ConnectedText.Text = string.Join("\n", lines);
+        FirewallCard.Visibility = S.Sharing && !Firewall.IsAllowed() ? Visibility.Visible : Visibility.Collapsed;
+        var targets = S.ClipboardTargets;
+        ClipboardHint.Text = !S.Settings.ClipboardEnabled ? "Turn it on here and on your other devices."
+            : !S.Sharing ? "Turn on sharing above too, so text copied on your other devices can arrive here."
+            : targets > 0 ? $"Copies go to {targets} connected device{(targets == 1 ? "" : "s")} right away."
+            : "Waiting for a connected device with clipboard sharing on. Open your other device once here and tick \"Trust this PC\" so it stays connected.";
         NoTransfers.Visibility = S.Transfers.Items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    async void AllowFirewall_Click(object sender, RoutedEventArgs e)
+    {
+        if (!await Firewall.AllowAsync()) AppState.ShowError(this, "LocalFiles wasn't added to Windows Firewall. You can allow it in Windows Security › Firewall & network protection › Allow an app through firewall.");
+        Refresh();
     }
 
     void Nav_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -57,10 +94,12 @@ public partial class MainWindow : Window
         DevicesPage.Visibility = Nav.SelectedIndex == 0 ? Visibility.Visible : Visibility.Collapsed;
         SharePage.Visibility = Nav.SelectedIndex == 1 ? Visibility.Visible : Visibility.Collapsed;
         TransfersPage.Visibility = Nav.SelectedIndex == 2 ? Visibility.Visible : Visibility.Collapsed;
+        SyncPage.Visibility = Nav.SelectedIndex == 3 ? Visibility.Visible : Visibility.Collapsed;
         Refresh();
     }
 
     public void ShowTransfers() => Nav.SelectedIndex = 2;
+    public void ShowSync() => Nav.SelectedIndex = 3;
 
     // ---- Devices ------------------------------------------------------------
 
@@ -98,32 +137,21 @@ public partial class MainWindow : Window
 
     async Task OpenPeer(PeerInfo peer)
     {
-        var client = new PeerClient(peer, S.Settings.DeviceName);
-        string? error = null;
-        if (S.Settings.SavedPins.TryGetValue(peer.Id, out var saved))
-        {
-            try { await client.LoginAsync(saved); }
-            catch (PeerException ex)
-            {
-                if (ex.Status == 401) { S.Settings.SavedPins.Remove(peer.Id); S.Settings.Save(); }
-                error = ex.Status == 401 ? "The saved PIN no longer works." : ex.Message;
-            }
-            catch (Exception ex) { error = $"Could not reach {peer.Name}: {ex.Message}"; }
-        }
-        while (client.Token == null)
-        {
-            var dlg = new PinDialog(peer.Name, error) { Owner = this };
-            if (dlg.ShowDialog() != true) { client.Dispose(); return; }
-            try
-            {
-                await client.LoginAsync(dlg.Pin);
-                if (dlg.Remember) { S.Settings.SavedPins[peer.Id] = dlg.Pin; S.Settings.Save(); }
-            }
-            catch (PeerException ex) { error = ex.Message; }
-            catch (Exception ex) { error = $"Could not reach {peer.Name}: {ex.Message}"; }
-        }
-        var w = new BrowserWindow(client);
-        w.Show();
+        var client = await S.ConnectAsync(peer, this);
+        if (client == null) return;
+        new BrowserWindow(client).Show();
+    }
+
+    void Peer_DragEnter(object sender, DragEventArgs e)
+    {
+        e.Effects = e.Data.GetDataPresent(DataFormats.FileDrop) ? DragDropEffects.Copy : DragDropEffects.None;
+        e.Handled = true;
+    }
+
+    async void Peer_Drop(object sender, DragEventArgs e)
+    {
+        if ((sender as FrameworkElement)?.DataContext is not PeerInfo p || e.Data.GetData(DataFormats.FileDrop) is not string[] files) return;
+        await SendTo.SendAsync(this, p, files);
     }
 
     // ---- Share --------------------------------------------------------------
@@ -148,9 +176,21 @@ public partial class MainWindow : Window
 
     void CopyPin_Click(object sender, RoutedEventArgs e) => Clipboard.SetText(S.Settings.Pin);
 
-    void AllowUploads_Changed(object sender, RoutedEventArgs e)
+    void Clipboard_Changed(object sender, RoutedEventArgs e)
     {
-        if (IsLoaded) S.SetAllowUploads(AllowUploads.IsChecked == true);
+        if (IsLoaded) S.SetClipboardEnabled(ClipboardBox.IsChecked == true);
+    }
+
+    void ReadOnly_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is CheckBox { DataContext: FolderRow f } cb) S.SetReadOnly(f.Path, cb.IsChecked == true);
+    }
+
+    void RemoveTrusted_Click(object sender, RoutedEventArgs e)
+    {
+        if ((sender as FrameworkElement)?.DataContext is TrustedRow t &&
+            MessageBox.Show(this, $"Remove {t.ClientName}? It will need the PIN to connect again.", "LocalFiles", MessageBoxButton.OKCancel) == MessageBoxResult.OK)
+            S.RemoveTrusted(t.ClientId);
     }
 
     void AddFolder_Click(object sender, RoutedEventArgs e)
@@ -164,13 +204,34 @@ public partial class MainWindow : Window
 
     void RemoveFolder_Click(object sender, RoutedEventArgs e)
     {
-        if (FolderList.SelectedItem is string f)
-            S.SetSharedFolders(S.Settings.SharedFolders.Where(x => x != f).ToList());
+        if (FolderList.SelectedItem is FolderRow f)
+            S.SetSharedFolders(S.Settings.SharedFolders.Where(x => x != f.Path).ToList());
     }
 
     // ---- Transfers ----------------------------------------------------------
 
     void ClearFinished_Click(object sender, RoutedEventArgs e) => S.Transfers.ClearFinished();
+
+    // ---- Sync ---------------------------------------------------------------
+
+    async void SyncNow_Click(object sender, RoutedEventArgs e) => await S.SyncAllAsync();
+
+    void ToggleSync_Click(object sender, RoutedEventArgs e)
+    {
+        if ((sender as FrameworkElement)?.DataContext is SyncRow r) S.SetSyncEnabled(r.Pair.Id, !r.Pair.Enabled);
+    }
+
+    void OpenSyncFolder_Click(object sender, RoutedEventArgs e)
+    {
+        if ((sender as FrameworkElement)?.DataContext is SyncRow r) Shell.Open(r.Pair.LocalPath);
+    }
+
+    void RemoveSync_Click(object sender, RoutedEventArgs e)
+    {
+        if ((sender as FrameworkElement)?.DataContext is SyncRow r &&
+            MessageBox.Show(this, "Stop syncing this folder? No files are deleted on either side.", "LocalFiles", MessageBoxButton.OKCancel) == MessageBoxResult.OK)
+            S.RemoveSyncPair(r.Pair.Id);
+    }
 
     void OpenDownloads_Click(object sender, RoutedEventArgs e)
     {
@@ -192,6 +253,19 @@ public partial class MainWindow : Window
     {
         if ((sender as FrameworkElement)?.DataContext is Transfer { LocalPath: string p }) Shell.Reveal(p);
     }
+}
+
+public sealed record FolderRow(string Path, bool ReadOnly);
+public sealed record TrustedRow(string ClientId, string ClientName, DateTime LastSeen);
+
+public sealed class SyncRow(SyncPair p)
+{
+    public SyncPair Pair { get; } = p;
+    public string Title => $"{System.IO.Path.GetFileName(System.IO.Path.TrimEndingDirectorySeparator(p.LocalPath))}  ⇄  {p.PeerName}";
+    public string Detail => $"{p.LocalPath}  ⇄  {p.PeerName}: {p.RootName}/{p.RemotePath}";
+    public string Status => !p.Enabled ? "Paused" :
+        (p.LastSync is DateTime t ? $"Last synced {t.ToLocalTime():g}. " : "") + (p.LastResult ?? "Waiting for first sync");
+    public string ToggleText => p.Enabled ? "Pause" : "Resume";
 }
 
 public static class Shell
