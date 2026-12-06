@@ -96,12 +96,12 @@ struct LocalFilesApp: App {
     }
 }
 
-enum Tab: Hashable { case devices, share, transfers, sync }
+
 
 struct RootView: View {
     @EnvironmentObject var model: AppModel
-    @State private var tab: Tab? = .devices
-    @State private var iosTab: Tab = .devices
+    @State private var tab: AppTab? = .devices
+    @State private var iosTab: AppTab = .devices
     @State private var path: [String] = []
     #if os(macOS)
     @Environment(\.openWindow) private var openWindow
@@ -119,16 +119,16 @@ struct RootView: View {
         #if os(macOS)
         NavigationSplitView {
             List(selection: $tab) {
-                Label("Devices", systemImage: "laptopcomputer.and.iphone").tag(Tab.devices)
+                Label("Devices", systemImage: "laptopcomputer.and.iphone").tag(AppTab.devices)
                 Label {
                     HStack {
                         Text("Share this Mac")
                         if model.sharing { Circle().fill(.green).frame(width: 7, height: 7) }
                     }
-                } icon: { Image(systemName: "dot.radiowaves.left.and.right") }.tag(Tab.share)
+                } icon: { Image(systemName: "dot.radiowaves.left.and.right") }.tag(AppTab.share)
                 Label("Transfers", systemImage: "arrow.up.arrow.down")
-                    .badge(model.activeTransfers).tag(Tab.transfers)
-                Label("Sync", systemImage: "arrow.triangle.2.circlepath").tag(Tab.sync)
+                    .badge(model.activeTransfers).tag(AppTab.transfers)
+                Label("Sync", systemImage: "arrow.triangle.2.circlepath").tag(AppTab.sync)
             }
             .navigationSplitViewColumnWidth(200)
             .onChange(of: model.requestedTab) { t in
@@ -154,14 +154,14 @@ struct RootView: View {
                         if let c = model.clients[id] { BrowserView(client: c) } else { Text("Not connected") }
                     }
             }
-            .tabItem { Label("Devices", systemImage: "laptopcomputer.and.iphone") }.tag(Tab.devices)
+            .tabItem { Label("Devices", systemImage: "laptopcomputer.and.iphone") }.tag(AppTab.devices)
             NavigationStack { ShareView() }
-                .tabItem { Label("Share", systemImage: "dot.radiowaves.left.and.right") }.tag(Tab.share)
+                .tabItem { Label("Share", systemImage: "dot.radiowaves.left.and.right") }.tag(AppTab.share)
             NavigationStack { TransfersView() }
                 .tabItem { Label("Transfers", systemImage: "arrow.up.arrow.down") }
-                .badge(model.activeTransfers).tag(Tab.transfers)
+                .badge(model.activeTransfers).tag(AppTab.transfers)
             NavigationStack { SyncView() }
-                .tabItem { Label("Sync", systemImage: "arrow.triangle.2.circlepath") }.tag(Tab.sync)
+                .tabItem { Label("Sync", systemImage: "arrow.triangle.2.circlepath") }.tag(AppTab.sync)
         }
         .onChange(of: model.requestedTab) { t in
             guard let t else { return }

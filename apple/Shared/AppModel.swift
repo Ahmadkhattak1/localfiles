@@ -189,7 +189,7 @@ final class AppModel: ObservableObject {
     /// A folder handed over by Finder's Services › Sync with LocalFiles, waiting for a device to be picked.
     @Published var pendingSyncFolder: URL?
     /// Set to switch the main window to a tab (e.g. "View in Transfers" from a device window).
-    @Published var requestedTab: Tab?
+    @Published var requestedTab: AppTab?
     private var peerClipboard: [String: Bool] = [:]
     /// Why a trusted device on the network isn't connected, by device id.
     @Published var linkErrors: [String: String] = [:]
@@ -695,3 +695,6 @@ final class AppModel: ObservableObject {
         return t
     }
 }
+
+/// The main window's sections.
+enum AppTab: Hashable { case devices, share, transfers, sync }
