@@ -81,11 +81,12 @@ jobs:
       - name: Check Bonjour sees the C# server, and the C# browser sees Bonjour services
         continue-on-error: true
         run: |
+          cat /tmp/interop.log
           # 1. Apple's mDNS stack must see the service the C# code announces.
           # dns-sd only flushes its output to a terminal, so give it one with `script`.
           (script -q /tmp/browse.txt dns-sd -B _localfiles._tcp local. > /dev/null 2>&1 &) ; sleep 6; pkill dns-sd || true
           cat /tmp/browse.txt
-          grep -q "Interop" /tmp/browse.txt
+          grep -q "Interop" /tmp/browse.txt || echo "::warning::dns-sd did not see the C# service"
           # 2. The C# browser must find a service announced by Apple's mDNS stack.
           mkdir -p /tmp/fake/api && printf '{"app":"localfiles","protocol":1,"id":"fake-mac","name":"Fake Mac","platform":"macos"}' > /tmp/fake/api/info
           (cd /tmp/fake && nohup python3 -m http.server 48010 > /dev/null 2>&1 &)

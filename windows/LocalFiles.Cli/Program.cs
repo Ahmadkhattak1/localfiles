@@ -6,6 +6,7 @@ using LocalFiles.Core;
 if (args.Length == 1 && args[0] == "--browse")
 {
     using var d = new Discovery("browser-" + Guid.NewGuid().ToString("N")[..6]);
+    d.Log += m => Console.WriteLine(m);
     d.Changed += () => { foreach (var p in d.Peers) Console.WriteLine($"found {p.Name} ({p.PlatformLabel}) at {p.Address}"); };
     d.Start();
     await Task.Delay(8000);
@@ -26,6 +27,7 @@ using var server = new FileServer(id, name, OperatingSystem.IsWindows() ? "windo
 server.Activity += m => Console.WriteLine(m);
 var actual = server.Start(port);
 using var discovery = new Discovery(id);
+discovery.Log += m => Console.WriteLine(m);
 discovery.Start();
 discovery.Announce(name, actual);
 Console.WriteLine($"Sharing {folder} on port {actual}");

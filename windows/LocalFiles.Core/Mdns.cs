@@ -47,8 +47,15 @@ public sealed class Mdns : IDisposable
         try
         {
             var s = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+            if (OperatingSystem.IsWindows()) s.ExclusiveAddressUse = false;
             s.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
-            s.ExclusiveAddressUse = false;
+            // macOS/Linux also need SO_REUSEPORT to share 5353 with the system's mDNS responder.
+            try
+            {
+                if (OperatingSystem.IsMacOS()) s.SetRawSocketOption(0xffff, 0x0200, BitConverter.GetBytes(1));
+                else if (OperatingSystem.IsLinux()) s.SetRawSocketOption(1, 15, BitConverter.GetBytes(1));
+            }
+            catch (Exception e) { Log?.Invoke($"mDNS: SO_REUSEPORT failed: {e.Message}"); }
             s.Bind(new IPEndPoint(IPAddress.Any, MdnsPort));
             s.SetSocketOption(SocketOptionLevel.IP, SocketOptionName.MulticastTimeToLive, 255);
             s.SetSocketOption(SocketOptionLevel.IP, SocketOptionName.MulticastLoopback, true);
@@ -63,6 +70,7 @@ public sealed class Mdns : IDisposable
                 try { s.SetSocketOption(SocketOptionLevel.IP, SocketOptionName.AddMembership, new MulticastOption(Group)); } catch { }
             }
             _socket = s;
+            Log?.Invoke($"mDNS: listening, joined {joined} interface(s): {string.Join(", ", LocalIPv4())}");
             _cts = new CancellationTokenSource();
             _ = Task.Run(() => ReceiveLoop(s, _cts.Token));
         }
