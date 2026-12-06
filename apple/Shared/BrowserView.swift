@@ -36,6 +36,9 @@ struct BrowserView: View {
     @State private var newFolderName = ""
     @State private var status = ""
     @State private var dropTargeted = false
+    @State private var barSince: Set<UUID>?
+    @State private var barDownload = true
+    @State private var barWhere = ""
     #if os(iOS)
     @State private var photos: [PhotosPickerItem] = []
     @State private var showPhotos = false
@@ -49,6 +52,7 @@ struct BrowserView: View {
         VStack(spacing: 0) {
             header
             Divider()
+            if barSince != nil { transferBar; Divider() }
             content
             if !status.isEmpty {
                 Divider()
@@ -117,6 +121,7 @@ struct BrowserView: View {
                 }
                 .padding(7)
                 .background(RoundedRectangle(cornerRadius: 8).fill(Color.secondary.opacity(0.12)))
+                SecureBadge(text: "Encrypted connection")
             }
             if results == nil {
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -302,6 +307,58 @@ struct BrowserView: View {
         }
     }
 
+    // MARK: transfer bar: shows right away what started, where it goes, and how far it is
+
+    private func startBar(download: Bool, where w: String) {
+        barSince = Set(model.transfers.map(\.id))
+        barDownload = download
+        barWhere = w
+    }
+
+    private var barItems: [Transfer] {
+        guard let since = barSince else { return [] }
+        return model.transfers.filter { !since.contains($0.id) && $0.peerName == client.peer.name && $0.isDownload == barDownload }
+    }
+
+    private var transferBar: some View {
+        TimelineView(.periodic(from: .now, by: 0.25)) { _ in
+            let items = barItems
+            let what = items.count == 1 ? items[0].name : "\(items.count) items"
+            let done = items.reduce(Int64(0)) { $0 + max(0, $1.done) }
+            let total = items.reduce(Int64(0)) { $0 + max(0, $1.total) }
+            let running = items.isEmpty || items.contains { $0.state == .running }
+            let failed = items.first { $0.state == .failed }
+            HStack(spacing: 12) {
+                Image(systemName: failed != nil ? "exclamationmark.triangle.fill" : running ? (barDownload ? "arrow.down.circle.fill" : "arrow.up.circle.fill") : "checkmark.circle.fill")
+                    .font(.title2).foregroundStyle(failed != nil ? Color.orange : running ? Color.accentColor : Color.green)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(failed != nil ? "\(barDownload ? "Download" : "Send") failed: \(failed?.error ?? "")"
+                         : running ? "\(barDownload ? "Downloading" : "Sending") \(items.isEmpty ? "…" : what)\(total > 0 ? " · \(Int(100 * done / max(total, 1)))%" : "")"
+                         : "\(barDownload ? "Downloaded" : "Sent") \(what)")
+                        .font(.callout.weight(.semibold)).lineLimit(1)
+                    Text(running && total > 0 ? "\(barWhere) · \(Fmt.bytes(done)) of \(Fmt.bytes(total))" : barWhere)
+                        .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                    if running {
+                        if total > 0 { ProgressView(value: Double(done), total: Double(total)) } else { ProgressView().progressViewStyle(.linear) }
+                    }
+                }
+                Spacer()
+                #if os(macOS)
+                if barDownload && !running && failed == nil {
+                    Button("Show in Finder") {
+                        if items.count == 1, let u = items[0].localURL { NSWorkspace.shared.activateFileViewerSelecting([u]) }
+                        else { NSWorkspace.shared.open(Settings.downloadsURL) }
+                    }
+                }
+                #endif
+                Button("View in Transfers") { model.requestedTab = .transfers }.buttonStyle(.borderedProminent)
+                Button { barSince = nil } label: { Image(systemName: "xmark") }.buttonStyle(.borderless)
+            }
+            .padding(.horizontal, 12).padding(.vertical, 8)
+            .background(Color.accentColor.opacity(0.08))
+        }
+    }
+
     func download(_ ids: Set<String>, preview: Bool = false) async {
         await download(Array(ids), preview: preview)
     }
@@ -310,6 +367,11 @@ struct BrowserView: View {
         guard let root else { return }
         let items = visible.filter { ids.contains($0.path) }
         guard !items.isEmpty else { return }
+        #if os(iOS)
+        startBar(download: true, where: "From \(client.peer.name) to Files › On My iPhone › LocalFiles › Received")
+        #else
+        startBar(download: true, where: "From \(client.peer.name) to your Downloads folder")
+        #endif
         status = items.count == 1 ? "Downloading \(items[0].name)…" : "Downloading \(items.count) items…"
         var done: [Transfer] = []
         for e in items { done.append(await model.download(client, root: root.id, entry: e)) }
@@ -330,6 +392,7 @@ struct BrowserView: View {
             return
         }
         let target = path
+        startBar(download: false, where: "To \(client.peer.name) › \(root.name)\(target.isEmpty ? "" : " › " + target.replacingOccurrences(of: "/", with: " › "))")
         status = "Sending \(urls.count) item(s) to \(client.peer.name)…"
         let ts = await model.upload(client, root: root.id, dir: target, urls: urls)
         if let f = ts.first(where: { $0.state == .failed }) {

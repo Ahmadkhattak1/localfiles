@@ -188,6 +188,8 @@ final class AppModel: ObservableObject {
     @Published var connectedFrom: [FileServer.ActiveClient] = []
     /// A folder handed over by Finder's Services › Sync with LocalFiles, waiting for a device to be picked.
     @Published var pendingSyncFolder: URL?
+    /// Set to switch the main window to a tab (e.g. "View in Transfers" from a device window).
+    @Published var requestedTab: Tab?
     private var peerClipboard: [String: Bool] = [:]
     /// Why a trusted device on the network isn't connected, by device id.
     @Published var linkErrors: [String: String] = [:]

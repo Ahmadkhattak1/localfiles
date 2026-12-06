@@ -80,7 +80,15 @@
                     <Button Content="Add by IP…" Click="AddByIp_Click"/>
                     <Button x:Name="ScanButton" Content="Scan network" Click="Scan_Click" Margin="0"/>
                 </StackPanel>
-                <TextBlock Text="Devices on this network" Style="{StaticResource H1}"/>
+                <StackPanel Orientation="Horizontal">
+                    <TextBlock Text="Devices on this network" Style="{StaticResource H1}" Margin="0,0,12,12"/>
+                    <Border Style="{StaticResource SecurePill}" Margin="0,0,0,12" ToolTip="Everything LocalFiles sends (file lists, files, clipboard, the PIN check) is encrypted with TLS, so others on the network can't read it. Each device has its own certificate, and a trusted device is refused if its certificate ever changes. The PIN itself never crosses the network.">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock FontFamily="{StaticResource Icons}" Text="&#xE72E;" Foreground="#166534" FontSize="12" VerticalAlignment="Center" Margin="0,0,5,0"/>
+                            <TextBlock Text="Encrypted" Foreground="#166534" FontSize="12" FontWeight="SemiBold"/>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
             </DockPanel>
             <Border x:Name="DiscoveryError" Grid.Row="1" Style="{StaticResource CardBorder}" Background="#FEF3C7" Visibility="Collapsed">
                 <TextBlock x:Name="DiscoveryErrorText" TextWrapping="Wrap"/>
@@ -146,7 +154,16 @@
         <!-- Share this PC -->
         <ScrollViewer x:Name="SharePage" Grid.Column="1" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
             <StackPanel Margin="24,20" MaxWidth="760" HorizontalAlignment="Stretch">
-                <TextBlock Text="Share this PC" Style="{StaticResource H1}"/>
+                <StackPanel Orientation="Horizontal" Margin="0,0,0,12">
+                    <TextBlock Text="Share this PC" Style="{StaticResource H1}" Margin="0,0,12,0"/>
+                    <Border Style="{StaticResource SecurePill}" ToolTip="Everything LocalFiles sends (file lists, files, clipboard, the PIN check) is encrypted with TLS, so others on the network can't read it. Each device has its own certificate, and a trusted device is refused if its certificate ever changes. The PIN itself never crosses the network.">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock FontFamily="{StaticResource Icons}" Text="&#xE72E;" Foreground="#166534" FontSize="12" VerticalAlignment="Center" Margin="0,0,5,0"/>
+                            <TextBlock Text="Encrypted · only your devices with the PIN" Foreground="#166534" FontSize="12" FontWeight="SemiBold"/>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+
                 <Border x:Name="SharingCard" Style="{StaticResource CardBorder}">
                     <DockPanel>
                         <Button x:Name="SharingButton" DockPanel.Dock="Right" Style="{StaticResource Primary}" Click="ToggleSharing_Click" Margin="0" VerticalAlignment="Center" Padding="16,8"/>
@@ -161,16 +178,17 @@
                         <Button DockPanel.Dock="Right" Content="Allow LocalFiles" Style="{StaticResource Primary}" Click="AllowFirewall_Click" VerticalAlignment="Center" Margin="12,0,0,0"/>
                         <StackPanel>
                             <TextBlock Text="Windows Firewall may block your other devices" FontWeight="SemiBold"/>
-                            <TextBlock Style="{StaticResource Sub}" TextWrapping="Wrap" Text="Other devices can find this PC but not connect until LocalFiles is allowed through the firewall. Windows asks for permission once."/>
+                            <TextBlock Style="{StaticResource Sub}" Text="Other devices can find this PC but not connect until LocalFiles is allowed through the firewall. Windows asks for permission once."/>
                         </StackPanel>
                     </DockPanel>
                 </Border>
                 <TextBlock x:Name="ServerErrorText" Foreground="#B91C1C" TextWrapping="Wrap" Margin="0,0,0,10" Visibility="Collapsed"/>
 
+                <!-- Name and PIN -->
                 <Border Style="{StaticResource CardBorder}">
                     <Grid>
                         <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="150"/>
+                            <ColumnDefinition Width="130"/>
                             <ColumnDefinition Width="*"/>
                             <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
@@ -178,39 +196,56 @@
                             <RowDefinition Height="Auto"/>
                             <RowDefinition Height="Auto"/>
                             <RowDefinition Height="Auto"/>
-                            <RowDefinition Height="Auto"/>
                         </Grid.RowDefinitions>
-                        <TextBlock Text="Device name" VerticalAlignment="Center"/>
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock Text="Name"/>
+                            <TextBlock Style="{StaticResource Info}" ToolTip="How this PC appears on your other devices."/>
+                        </StackPanel>
                         <TextBox x:Name="NameBox" Grid.Column="1" Margin="0,0,8,8"/>
                         <Button Grid.Column="2" Content="Save" Click="SaveName_Click" Margin="0,0,0,8"/>
 
-                        <TextBlock Grid.Row="1" Text="PIN" VerticalAlignment="Center"/>
-                        <TextBox x:Name="PinBox" Grid.Row="1" Grid.Column="1" Margin="0,0,8,8" FontSize="18" FontFamily="Consolas"/>
-                        <StackPanel Grid.Row="1" Grid.Column="2" Orientation="Horizontal" Margin="0,0,0,8">
+                        <StackPanel Grid.Row="1" Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock Text="PIN"/>
+                            <TextBlock Style="{StaticResource Info}" ToolTip="Another device needs this PIN the first time it connects. If it ticks &quot;Trust this PC&quot; it won't ask again. Changing the PIN signs out everyone who used it, but trusted devices stay trusted."/>
+                        </StackPanel>
+                        <TextBox x:Name="PinBox" Grid.Row="1" Grid.Column="1" Margin="0,0,8,0" FontSize="18" FontFamily="Consolas"/>
+                        <StackPanel Grid.Row="1" Grid.Column="2" Orientation="Horizontal">
                             <Button Content="Copy" Click="CopyPin_Click"/>
                             <Button Content="Save" Click="SavePin_Click" Margin="0"/>
                         </StackPanel>
 
-                        <TextBlock Grid.Row="2" Text="Address" VerticalAlignment="Top" Margin="0,4,0,0"/>
-                        <TextBlock x:Name="AddressText" Grid.Row="2" Grid.Column="1" Grid.ColumnSpan="2" Margin="0,4,0,8" FontFamily="Consolas" TextWrapping="Wrap"/>
-
-                        <StackPanel Grid.Row="3" Grid.ColumnSpan="3" Margin="0,4,0,0">
-                            <CheckBox x:Name="ClipboardBox" Content="Share clipboard: text you copy here appears on your connected devices instantly, and theirs here"
-                                      Checked="Clipboard_Changed" Unchecked="Clipboard_Changed"/>
-                            <TextBlock x:Name="ClipboardHint" Style="{StaticResource Sub}" TextWrapping="Wrap" Margin="22,2,0,0"/>
-                        </StackPanel>
+                        <Expander Grid.Row="2" Grid.ColumnSpan="3" Header="Address (for Add by IP)" Margin="0,10,0,0" Foreground="{StaticResource Muted}">
+                            <TextBlock x:Name="AddressText" Margin="22,6,0,0" FontFamily="Consolas" TextWrapping="Wrap" Foreground="Black"/>
+                        </Expander>
                     </Grid>
                 </Border>
 
+                <!-- Clipboard -->
                 <Border Style="{StaticResource CardBorder}">
                     <StackPanel>
-                        <TextBlock Text="Shared folders" Style="{StaticResource H2}"/>
-                        <TextBlock Style="{StaticResource Sub}" Text="Other devices can browse everything inside these folders, and nothing outside them. Read-only folders can be browsed and downloaded but not changed." Margin="0,0,0,8"/>
-                        <ListBox x:Name="FolderList" MinHeight="60" MaxHeight="220" Margin="0,0,0,8" HorizontalContentAlignment="Stretch">
+                        <DockPanel>
+                            <CheckBox x:Name="ClipboardBox" DockPanel.Dock="Left" VerticalAlignment="Center" Checked="Clipboard_Changed" Unchecked="Clipboard_Changed">
+                                <TextBlock Text="Share clipboard" FontWeight="SemiBold"/>
+                            </CheckBox>
+                            <TextBlock Style="{StaticResource Info}" HorizontalAlignment="Left" ToolTip="Text you copy on this PC appears on your connected devices right away, and text copied there appears here. Turn it on on each device. Text only, up to 1 MB."/>
+                        </DockPanel>
+                        <TextBlock x:Name="ClipboardHint" Style="{StaticResource Sub}" Margin="22,4,0,0"/>
+                    </StackPanel>
+                </Border>
+
+                <!-- Folders -->
+                <Border Style="{StaticResource CardBorder}">
+                    <StackPanel>
+                        <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
+                            <TextBlock Text="Shared folders" Style="{StaticResource H2}" Margin="0"/>
+                            <TextBlock Style="{StaticResource Info}" ToolTip="Other devices can browse everything inside these folders, and nothing outside them. Tick Read-only to let them look and download, but not add, change or delete."/>
+                        </StackPanel>
+                        <ListBox x:Name="FolderList" MinHeight="44" MaxHeight="220" Margin="0,0,0,8" HorizontalContentAlignment="Stretch">
                             <ListBox.ItemTemplate>
                                 <DataTemplate>
                                     <DockPanel>
                                         <CheckBox DockPanel.Dock="Right" Content="Read-only" IsChecked="{Binding ReadOnly, Mode=OneWay}" Click="ReadOnly_Click" Margin="12,0,0,0" VerticalAlignment="Center"/>
+                                        <TextBlock FontFamily="{StaticResource Icons}" Text="&#xE8B7;" Foreground="{StaticResource Accent}" VerticalAlignment="Center" Margin="0,0,8,0"/>
                                         <TextBlock Text="{Binding Path}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
                                     </DockPanel>
                                 </DataTemplate>
@@ -223,10 +258,18 @@
                     </StackPanel>
                 </Border>
 
+                <!-- Devices -->
                 <Border Style="{StaticResource CardBorder}">
                     <StackPanel>
-                        <TextBlock Text="Trusted devices" Style="{StaticResource H2}"/>
-                        <TextBlock Style="{StaticResource Sub}" Text="These devices entered the PIN once and chose to be remembered, so they connect without it. Remove one to make it ask for the PIN again." Margin="0,0,0,8"/>
+                        <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
+                            <TextBlock Text="Connected to this PC now" Style="{StaticResource H2}" Margin="0"/>
+                            <TextBlock Style="{StaticResource Info}" ToolTip="Devices that are signed in here at the moment. Connected apps check in every 15 seconds."/>
+                        </StackPanel>
+                        <ItemsControl x:Name="ClientList" Margin="0,0,0,12"/>
+                        <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
+                            <TextBlock Text="Trusted devices" Style="{StaticResource H2}" Margin="0"/>
+                            <TextBlock Style="{StaticResource Info}" ToolTip="These devices entered the PIN once and chose to be remembered, so they connect without it. Remove one to make it ask for the PIN again."/>
+                        </StackPanel>
                         <TextBlock x:Name="NoTrusted" Text="None yet" Style="{StaticResource Sub}"/>
                         <ItemsControl x:Name="TrustedList">
                             <ItemsControl.ItemTemplate>
@@ -244,14 +287,9 @@
                     </StackPanel>
                 </Border>
 
-                <Border Style="{StaticResource CardBorder}">
-                    <StackPanel>
-                        <TextBlock Text="Connected to this PC now" Style="{StaticResource H2}"/>
-                        <ItemsControl x:Name="ClientList"/>
-                        <TextBlock Text="Recent activity" Style="{StaticResource H2}" Margin="0,12,0,6"/>
-                        <ItemsControl x:Name="ActivityList" MaxHeight="220"/>
-                    </StackPanel>
-                </Border>
+                <Expander Header="Recent activity" Margin="2,0,0,10">
+                    <ItemsControl x:Name="ActivityList" MaxHeight="220" Margin="22,6,0,0"/>
+                </Expander>
             </StackPanel>
         </ScrollViewer>
 

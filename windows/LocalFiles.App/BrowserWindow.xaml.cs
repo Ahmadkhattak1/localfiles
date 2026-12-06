@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -48,7 +49,7 @@ public partial class BrowserWindow : Window
         SearchBox.TextChanged += (_, _) => SearchHint.Visibility = SearchBox.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
         Loaded += async (_, _) => await LoadRoots();
         S.BeginBrowsing(client.Peer.Id);
-        Closed += (_, _) => { S.EndBrowsing(client.Peer.Id); _c.Dispose(); };
+        Closed += (_, _) => { _barTimer?.Stop(); S.EndBrowsing(client.Peer.Id); _c.Dispose(); };
     }
 
     void SetBusy(bool b, string? status = null)
@@ -369,9 +370,86 @@ public partial class BrowserWindow : Window
     async void Download_Click(object sender, RoutedEventArgs e) =>
         await Download(Files.SelectedItems.Cast<EntryRow>().Select(r => r.Entry).ToList());
 
+    // ---- transfer bar: shows right away what started, where it goes, and how far it is ----
+
+    HashSet<Transfer>? _barBefore;
+    bool _barDownload;
+    string _barWhere = "";
+    string? _barFolder;
+    System.Windows.Threading.DispatcherTimer? _barTimer;
+
+    void StartBar(bool download, string where, string? folder)
+    {
+        _barBefore = S.Transfers.Items.ToHashSet();
+        _barDownload = download;
+        _barWhere = where;
+        _barFolder = folder;
+        BarFolderButton.Visibility = folder != null ? Visibility.Visible : Visibility.Collapsed;
+        TransferBar.Visibility = Visibility.Visible;
+        BarText.Text = download ? "Starting download…" : "Starting to send…";
+        BarSub.Text = where;
+        BarProgress.IsIndeterminate = true;
+        BarIcon.Text = download ? "\uE896" : "\uE898";
+        _barTimer ??= new System.Windows.Threading.DispatcherTimer(TimeSpan.FromMilliseconds(250), System.Windows.Threading.DispatcherPriority.Background, (_, _) => UpdateBar(), Dispatcher);
+        _barTimer.Start();
+    }
+
+    void UpdateBar()
+    {
+        if (_barBefore == null) return;
+        var items = S.Transfers.Items.Where(t => !_barBefore.Contains(t) && t.PeerName == _c.Peer.Name && t.IsDownload == _barDownload).ToList();
+        if (items.Count == 0) return;
+        var what = items.Count == 1 ? items[0].Name.TrimEnd('/') : $"{items.Count} items";
+        long done = items.Sum(t => Math.Max(0, t.Done)), total = items.Sum(t => Math.Max(0, t.Total));
+        bool running = items.Any(t => t.IsRunning);
+        var failed = items.FirstOrDefault(t => t.State == TransferState.Failed);
+        BarProgress.IsIndeterminate = running && total <= 0;
+        BarProgress.Value = total > 0 ? 100.0 * done / total : running ? 0 : 100;
+        if (running)
+        {
+            var pct = total > 0 ? $" · {100 * done / total}%" : "";
+            BarText.Text = (_barDownload ? $"Downloading {what}" : $"Sending {what}") + pct;
+            BarSub.Text = $"{_barWhere} · {Fmt(done)}{(total > 0 ? " of " + Fmt(total) : "")}";
+            return;
+        }
+        _barTimer?.Stop();
+        BarIcon.Text = failed != null ? "\uE783" : "\uE73E";
+        BarText.Text = failed != null ? $"{(_barDownload ? "Download" : "Send")} failed: {failed.Error}"
+            : _barDownload ? $"Downloaded {what}" : $"Sent {what}";
+        BarSub.Text = _barWhere;
+        if (failed == null && items.Count == 1 && _barDownload) _barFolder = items[0].LocalPath;
+    }
+
+    static string Fmt(long b) => b < 1024 ? $"{b} B" : b < 1 << 20 ? $"{b / 1024.0:0} KB" : b < 1L << 30 ? $"{b / 1048576.0:0.0} MB" : $"{b / 1073741824.0:0.00} GB";
+
+    void BarTransfers_Click(object sender, RoutedEventArgs e)
+    {
+        (Application.Current as App)?.ShowMain();
+        (Application.Current.MainWindow as MainWindow)?.ShowTransfers();
+    }
+
+    void BarFolder_Click(object sender, RoutedEventArgs e)
+    {
+        if (_barFolder == null) return;
+        try
+        {
+            if (File.Exists(_barFolder) || Directory.Exists(_barFolder) && _barFolder != S.Settings.DownloadsPath)
+                Process.Start("explorer.exe", $"/select,\"{_barFolder}\"");
+            else Process.Start("explorer.exe", $"\"{S.Settings.DownloadsPath}\"");
+        }
+        catch { }
+    }
+
+    void BarClose_Click(object sender, RoutedEventArgs e)
+    {
+        _barTimer?.Stop();
+        TransferBar.Visibility = Visibility.Collapsed;
+    }
+
     async Task Download(List<RemoteEntry> entries)
     {
         if (entries.Count == 0 || _root == null) return;
+        StartBar(true, $"From {_c.Peer.Name} to your Downloads folder ({S.Settings.DownloadsPath})", S.Settings.DownloadsPath);
         StatusText.Text = entries.Count == 1 ? $"Downloading {entries[0].Name}…" : $"Downloading {entries.Count} items…";
         var ts = await Task.WhenAll(entries.Select(x => S.Transfers.DownloadAsync(_c, _root.Id, x)));
         var failed = ts.FirstOrDefault(t => t.State == TransferState.Failed);
@@ -386,6 +464,7 @@ public partial class BrowserWindow : Window
         if (list.Count == 0 || _root == null) return;
         if (!Writable) { AppState.ShowError(this, $"\"{_root.Name}\" is read-only on {_c.Peer.Name}."); return; }
         var target = _path;
+        StartBar(false, $"To {_c.Peer.Name} › {_root.Name}{(target.Length > 0 ? " › " + target.Replace("/", " › ") : "")}", null);
         StatusText.Text = $"Sending {list.Count} item(s) to {_c.Peer.Name}…";
         var ts = await S.Transfers.UploadAsync(_c, _root.Id, target, list);
         var failed = ts.FirstOrDefault(t => t.State == TransferState.Failed);

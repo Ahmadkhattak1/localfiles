@@ -101,6 +101,7 @@ enum Tab: Hashable { case devices, share, transfers, sync }
 struct RootView: View {
     @EnvironmentObject var model: AppModel
     @State private var tab: Tab? = .devices
+    @State private var iosTab: Tab = .devices
     @State private var path: [String] = []
     #if os(macOS)
     @Environment(\.openWindow) private var openWindow
@@ -130,6 +131,13 @@ struct RootView: View {
                 Label("Sync", systemImage: "arrow.triangle.2.circlepath").tag(Tab.sync)
             }
             .navigationSplitViewColumnWidth(200)
+            .onChange(of: model.requestedTab) { t in
+                guard let t else { return }
+                tab = t
+                model.requestedTab = nil
+                NSApp.activate(ignoringOtherApps: true)
+                NSApp.windows.first { $0.identifier?.rawValue.contains("browser") != true && $0.canBecomeMain }?.makeKeyAndOrderFront(nil)
+            }
         } detail: {
             switch tab ?? .devices {
             case .devices: DevicesView(onOpen: open)
@@ -139,23 +147,63 @@ struct RootView: View {
             }
         }
         #else
-        TabView {
+        TabView(selection: $iosTab) {
             NavigationStack(path: $path) {
                 DevicesView(onOpen: open)
                     .navigationDestination(for: String.self) { id in
                         if let c = model.clients[id] { BrowserView(client: c) } else { Text("Not connected") }
                     }
             }
-            .tabItem { Label("Devices", systemImage: "laptopcomputer.and.iphone") }
+            .tabItem { Label("Devices", systemImage: "laptopcomputer.and.iphone") }.tag(Tab.devices)
             NavigationStack { ShareView() }
-                .tabItem { Label("Share", systemImage: "dot.radiowaves.left.and.right") }
+                .tabItem { Label("Share", systemImage: "dot.radiowaves.left.and.right") }.tag(Tab.share)
             NavigationStack { TransfersView() }
                 .tabItem { Label("Transfers", systemImage: "arrow.up.arrow.down") }
-                .badge(model.activeTransfers)
+                .badge(model.activeTransfers).tag(Tab.transfers)
             NavigationStack { SyncView() }
-                .tabItem { Label("Sync", systemImage: "arrow.triangle.2.circlepath") }
+                .tabItem { Label("Sync", systemImage: "arrow.triangle.2.circlepath") }.tag(Tab.sync)
+        }
+        .onChange(of: model.requestedTab) { t in
+            guard let t else { return }
+            iosTab = t
+            model.requestedTab = nil
         }
         #endif
+    }
+}
+
+// MARK: - Shared bits
+
+let encryptionExplainer = "Everything LocalFiles sends (file lists, files, clipboard, the PIN check) is encrypted with TLS, so others on the network can't read it. Each device has its own certificate, and a trusted device is refused if its certificate ever changes. The PIN itself never crosses the network."
+
+/// Green "Encrypted" pill; tap or hover for details.
+struct SecureBadge: View {
+    var text = "Encrypted"
+    @State private var show = false
+    var body: some View {
+        Button { show.toggle() } label: {
+            Label(text, systemImage: "lock.fill")
+                .font(.caption.weight(.semibold))
+                .padding(.horizontal, 8).padding(.vertical, 3)
+                .background(Capsule().fill(Color.green.opacity(0.18)))
+                .foregroundStyle(Color(red: 0.09, green: 0.4, blue: 0.2))
+        }
+        .buttonStyle(.plain)
+        .help(encryptionExplainer)
+        .popover(isPresented: $show) { Text(encryptionExplainer).padding().frame(maxWidth: 320).fixedSize(horizontal: false, vertical: true) }
+    }
+}
+
+/// A small (i) that explains a setting.
+struct InfoButton: View {
+    let text: String
+    @State private var show = false
+    init(_ text: String) { self.text = text }
+    var body: some View {
+        Button { show.toggle() } label: { Image(systemName: "info.circle").foregroundStyle(.secondary) }
+            .buttonStyle(.borderless)
+            .help(text)
+            .popover(isPresented: $show) { Text(text).padding().frame(maxWidth: 320).fixedSize(horizontal: false, vertical: true) }
     }
 }
 
@@ -184,6 +232,11 @@ struct DevicesView: View {
 
     var body: some View {
         List {
+            HStack {
+                Text("All connections between your devices are private.").font(.callout).foregroundStyle(.secondary)
+                Spacer()
+                SecureBadge()
+            }
             if let e = discovery.lastError {
                 Label(e, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
             }
@@ -433,43 +486,60 @@ struct ShareView: View {
     var body: some View {
         Form {
             Section {
+                HStack {
+                    Text("Only your devices with the PIN can connect, and everything is encrypted.").font(.callout).foregroundStyle(.secondary)
+                    Spacer()
+                    SecureBadge()
+                }
                 Toggle(isOn: Binding(get: { model.sharing },
                                      set: { $0 ? model.startSharing() : model.stopSharing() })) {
                     VStack(alignment: .leading) {
                         Text(model.sharing ? "Sharing is on" : "Sharing is off").font(.headline)
                         Text(model.sharing
-                             ? "Devices on this network can see \"\(model.deviceName)\" and open it with the PIN."
-                             : "Turn on to let your other devices browse and send files to this one.")
+                             ? "Your other devices can see \"\(model.deviceName)\" and open it with the PIN."
+                             : "Turn on so your other devices can browse this one, send files and clipboard to it.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }
                 if let e = model.serverError { Text(e).foregroundStyle(.red).font(.callout) }
             }
             Section("This device") {
-                HStack {
-                    TextField("Device name", text: $name).onSubmit { model.setDeviceName(name) }
-                    Button("Save") { model.setDeviceName(name) }.disabled(name == model.deviceName)
+                LabeledContent {
+                    HStack {
+                        TextField("Name", text: $name).onSubmit { model.setDeviceName(name) }.multilineTextAlignment(.trailing)
+                        Button("Save") { model.setDeviceName(name) }.disabled(name == model.deviceName)
+                    }
+                } label: {
+                    HStack(spacing: 4) { Text("Name"); InfoButton("How this device appears on your other devices.") }
                 }
-                HStack {
-                    Text("PIN")
-                    Spacer()
-                    Text(model.pin).font(.system(.title3, design: .monospaced)).textSelection(.enabled)
-                    Button("Change") { newPin = model.pin; editingPin = true }
+                LabeledContent {
+                    HStack {
+                        Text(model.pin).font(.system(.title3, design: .monospaced)).textSelection(.enabled)
+                        Button("Change") { newPin = model.pin; editingPin = true }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text("PIN")
+                        InfoButton("Another device needs this PIN the first time it connects. If it turns on \"Trust this device\" it won't ask again. Changing the PIN signs out everyone who used it, but trusted devices stay trusted.")
+                    }
                 }
                 if model.sharing {
-                    VStack(alignment: .leading) {
-                        Text("Address").font(.caption).foregroundStyle(.secondary)
+                    DisclosureGroup("Address (for Add by IP)") {
                         ForEach(model.addresses, id: \.self) { a in
                             Text("\(a):\(String(model.port))").font(.system(.body, design: .monospaced)).textSelection(.enabled)
                         }
                     }
+                    .foregroundStyle(.secondary)
                 }
+            }
+            Section {
                 Toggle(isOn: Binding(get: { model.clipboardEnabled }, set: model.setClipboardEnabled)) {
-                    VStack(alignment: .leading) {
+                    HStack(spacing: 4) {
                         Text("Share clipboard")
-                        Text(clipboardHint).font(.caption).foregroundStyle(.secondary)
+                        InfoButton("Text you copy here appears on your connected devices right away, and text copied there appears here. Turn it on on each device. Text only, up to 1 MB.")
                     }
                 }
+                Text(clipboardHint).font(.caption).foregroundStyle(.secondary)
             }
             Section {
                 ForEach(model.sharedFolders, id: \.self) { f in
@@ -500,15 +570,24 @@ struct ShareView: View {
                 Button { importing = true } label: { Label("Add files", systemImage: "doc.badge.plus") }
                 #endif
             } header: {
-                Text("Shared folders")
-            } footer: {
-                #if os(macOS)
-                Text("Other devices can browse everything inside these folders, and nothing outside them. Read-only folders can be browsed and downloaded but not changed.")
-                #else
-                Text("iPhone apps can only share their own folder. Add files here, or put them in Files › On My iPhone › LocalFiles. Keep the app open while other devices use it.")
-                #endif
+                HStack(spacing: 4) {
+                    Text("Shared folders")
+                    #if os(macOS)
+                    InfoButton("Other devices can browse everything inside these folders, and nothing outside them. Turn on Read-only to let them look and download, but not add, change or delete.")
+                    #else
+                    InfoButton("iPhone apps can only share their own folder. Add files here, or put them in Files › On My iPhone › LocalFiles. Keep the app open while other devices use it.")
+                    #endif
+                }
             }
             if let note { Section { Text(note).font(.callout) } }
+            Section {
+                if model.connectedClients.isEmpty { Text("Nobody right now").foregroundStyle(.secondary) }
+                ForEach(model.connectedClients, id: \.self) { c in
+                    Label(c, systemImage: "circle.fill").labelStyle(StatusLabelStyle())
+                }
+            } header: {
+                HStack(spacing: 4) { Text("Connected to this device now"); InfoButton("Devices signed in here at the moment. Connected apps check in every 15 seconds.") }
+            }
             Section {
                 if model.trusted.isEmpty { Text("None yet").foregroundStyle(.secondary) }
                 ForEach(model.trusted) { t in
@@ -522,17 +601,13 @@ struct ShareView: View {
                     }
                 }
             } header: {
-                Text("Trusted devices")
-            } footer: {
-                Text("These devices entered the PIN once and chose to be remembered. Remove one to make it ask for the PIN again.")
-            }
-            Section("Connected to this device now") {
-                if model.connectedClients.isEmpty { Text("Nobody right now").foregroundStyle(.secondary) }
-                ForEach(model.connectedClients, id: \.self) { Text($0) }
+                HStack(spacing: 4) { Text("Trusted devices"); InfoButton("These devices entered the PIN once and chose to be remembered, so they connect without it. Remove one to make it ask for the PIN again.") }
             }
             if !model.activity.isEmpty {
-                Section("Recent activity") {
-                    ForEach(Array(model.activity.prefix(30).enumerated()), id: \.offset) { Text($0.element).font(.callout) }
+                Section {
+                    DisclosureGroup("Recent activity") {
+                        ForEach(Array(model.activity.prefix(30).enumerated()), id: \.offset) { Text($0.element).font(.callout) }
+                    }
                 }
             }
         }
