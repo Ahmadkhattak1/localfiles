@@ -59,8 +59,13 @@ class UiFlowTest {
         ui.waitUntilAtLeastOneExists(hasText("LocalFiles CLI"), 20_000)
         Screens.shot("02-devices")
 
-        ui.onNodeWithText("LocalFiles CLI").performClick()
-        ui.waitUntilAtLeastOneExists(hasText("Connect to LocalFiles CLI"), 10_000)
+        Thread.sleep(1000) // let the keyboard from the Add dialog finish closing
+        for (attempt in 1..3) {
+            ui.onNodeWithText("LocalFiles CLI").performClick()
+            val shown = runCatching { ui.waitUntilAtLeastOneExists(hasText("Connect to LocalFiles CLI"), 8_000) }.isSuccess
+            if (shown) break
+        }
+        ui.waitUntilAtLeastOneExists(hasText("Connect to LocalFiles CLI"), 2_000)
         typeInto(pin, "Connect")
         Screens.shot("03-pin")
         ui.onNodeWithText("Connect").performClick()
