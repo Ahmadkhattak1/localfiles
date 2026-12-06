@@ -2,7 +2,6 @@ using System.Collections.Concurrent;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
-using Makaretu.Dns;
 
 namespace LocalFiles.Core;
 
@@ -12,18 +11,16 @@ public sealed class Discovery : IDisposable
 {
     readonly string _selfId;
     readonly ConcurrentDictionary<string, PeerInfo> _peers = new();
-    readonly ConcurrentDictionary<string, (string Target, int Port)> _srv = new(StringComparer.OrdinalIgnoreCase);
-    readonly ConcurrentDictionary<string, List<IPAddress>> _hosts = new(StringComparer.OrdinalIgnoreCase);
     readonly ConcurrentDictionary<string, string> _instanceToId = new(StringComparer.OrdinalIgnoreCase);
     readonly ConcurrentDictionary<string, byte> _probing = new();
-    MulticastService? _mdns;
-    ServiceDiscovery? _sd;
-    ServiceProfile? _profile;
+    Mdns? _mdns;
     Timer? _requery;
+    (string Name, int Port)? _advert;
 
     public event Action? Changed;
     public string? LastError { get; private set; }
     public bool Scanning { get; private set; }
+    public event Action<string>? Log;
 
     public Discovery(string selfId) => _selfId = selfId;
 
@@ -49,26 +46,23 @@ public sealed class Discovery : IDisposable
         if (_mdns != null) return;
         try
         {
-            _mdns = new MulticastService { UseIpv6 = false };
-            _sd = new ServiceDiscovery(_mdns);
-            _mdns.AnswerReceived += (_, e) => Ingest(e.Message);
-            _sd.ServiceInstanceDiscovered += (_, e) =>
+            var m = new Mdns(Protocol.ServiceType);
+            m.Log += msg => Log?.Invoke(msg);
+            m.Resolved += OnResolved;
+            m.Removed += instance =>
             {
-                Ingest(e.Message);
-                var name = e.ServiceInstanceName.ToString();
-                if (!_srv.ContainsKey(name)) _mdns.SendQuery(e.ServiceInstanceName, type: DnsType.SRV);
-                TryResolve(name);
+                if (_instanceToId.TryRemove(instance, out var id) && _peers.TryGetValue(id, out var p) && !p.Manual) Remove(id);
             };
-            _sd.ServiceInstanceShutdown += (_, e) =>
+            m.Start();
+            _mdns = m;
+            if (m.LastError != null) { LastError = $"Automatic discovery unavailable ({m.LastError}). Use Add by IP or Scan network."; Raise(); }
+            if (_advert is { } a) m.Advertise(a.Name, a.Port, new() { ["id"] = _selfId });
+            // Ask a few times early, then now and then, so devices that missed a query still show up.
+            int tick = 0;
+            _requery = new Timer(_ =>
             {
-                if (_instanceToId.TryRemove(e.ServiceInstanceName.ToString(), out var id) && _peers.TryGetValue(id, out var p) && !p.Manual)
-                    Remove(id);
-            };
-            _mdns.Start();
-            if (_profile != null) { _sd.Advertise(_profile); _sd.Announce(_profile); }
-            Query();
-            // Keep asking now and then so devices that missed our first query still show up.
-            _requery = new Timer(_ => Query(), null, TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(30));
+                try { if (tick < 3 || tick % 15 == 0) m.Query(); tick++; } catch { }
+            }, null, TimeSpan.Zero, TimeSpan.FromSeconds(2));
         }
         catch (Exception ex)
         {
@@ -79,79 +73,48 @@ public sealed class Discovery : IDisposable
 
     public void Query()
     {
-        try { _sd?.QueryServiceInstances(Protocol.ServiceType); } catch { }
+        try { _mdns?.Query(); } catch { }
     }
 
-    void Ingest(Message m)
+    void OnResolved(Mdns.Instance inst, System.Net.IPAddress[] addrs)
     {
-        foreach (var r in m.Answers.Concat(m.AdditionalRecords))
-        {
-            switch (r)
-            {
-                case SRVRecord srv:
-                    _srv[srv.Name.ToString()] = (srv.Target.ToString(), srv.Port);
-                    if (!_hosts.ContainsKey(srv.Target.ToString())) _mdns?.SendQuery(srv.Target, type: DnsType.A);
-                    break;
-                case ARecord a:
-                    _hosts.AddOrUpdate(a.Name.ToString(), [a.Address], (_, l) => l.Contains(a.Address) ? l : [.. l, a.Address]);
-                    break;
-            }
-        }
-        foreach (var name in _srv.Keys.Where(k => k.Contains(Protocol.ServiceType, StringComparison.OrdinalIgnoreCase)))
-            TryResolve(name);
-    }
-
-    void TryResolve(string instance)
-    {
-        if (!_srv.TryGetValue(instance, out var srv) || !_hosts.TryGetValue(srv.Target, out var addrs)) return;
-        if (_instanceToId.ContainsKey(instance) || !_probing.TryAdd(instance, 0)) return;
+        if (inst.Txt.TryGetValue("id", out var id) && id == _selfId) return;
+        if (_instanceToId.ContainsKey(inst.FullName) || !_probing.TryAdd(inst.FullName, 0)) return;
         _ = Task.Run(async () =>
         {
             try
             {
-                foreach (var a in addrs.ToList())
+                foreach (var a in addrs)
                 {
-                    var info = await PeerClient.ProbeAsync(a.ToString(), srv.Port);
+                    var info = await PeerClient.ProbeAsync(a.ToString(), inst.Port);
                     if (info == null) continue;
-                    _instanceToId[instance] = info.Id;
+                    _instanceToId[inst.FullName] = info.Id;
                     Add(info);
                     return;
                 }
             }
-            finally { _probing.TryRemove(instance, out _); }
+            catch { }
+            finally { _probing.TryRemove(inst.FullName, out _); }
         });
     }
 
     /// Starts (or updates) announcing this device.
     public void Announce(string name, int port)
     {
-        StopAnnouncing();
-        try
-        {
-            var safe = new string(name.Where(ch => ch != '.').ToArray()).Trim();
-            if (safe.Length == 0) safe = "LocalFiles";
-            _profile = new ServiceProfile(safe, Protocol.ServiceType, (ushort)port);
-            _profile.AddProperty("id", _selfId);
-            if (_sd != null) { _sd.Advertise(_profile); _sd.Announce(_profile); }
-        }
-        catch (Exception ex)
-        {
-            LastError = $"Could not announce this device: {ex.Message}";
-            Raise();
-        }
+        _advert = (name, port);
+        try { _mdns?.Advertise(name, port, new() { ["id"] = _selfId }); } catch { }
     }
 
     public void StopAnnouncing()
     {
-        try { if (_profile != null) _sd?.Unadvertise(_profile); } catch { }
-        _profile = null;
+        _advert = null;
+        try { _mdns?.StopAdvertising(); } catch { }
     }
 
     public void Refresh()
     {
         foreach (var p in _peers.Values.Where(p => !p.Manual)) _peers.TryRemove(p.Id, out _);
         _instanceToId.Clear();
-        _srv.Clear();
         Raise();
         Query();
     }
@@ -228,11 +191,8 @@ public sealed class Discovery : IDisposable
 
     public void Dispose()
     {
-        _requery?.Dispose();
-        StopAnnouncing();
-        try { _sd?.Dispose(); } catch { }
-        try { _mdns?.Stop(); } catch { }
+        try { _requery?.Dispose(); } catch { }
+        try { _mdns?.Dispose(); } catch { }
         _mdns = null;
-        _sd = null;
     }
 }

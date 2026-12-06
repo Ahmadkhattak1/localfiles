@@ -12,11 +12,15 @@
     <Version>0.1.0</Version>
     <Product>LocalFiles</Product>
     <Company>LocalFiles</Company>
-    <!-- Lean startup: precompiled, invariant globalization, no unused features. -->
-    <InvariantGlobalization>true</InvariantGlobalization>
+    <UseWindowsForms>true</UseWindowsForms> <!-- only for the system tray icon -->
     <TieredPGO>true</TieredPGO>
     <ApplicationManifest>app.manifest</ApplicationManifest>
   </PropertyGroup>
+  <ItemGroup>
+    <!-- Keep WPF types unambiguous; WinForms is used explicitly for NotifyIcon only. -->
+    <Using Remove="System.Windows.Forms" />
+    <Using Remove="System.Drawing" />
+  </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\LocalFiles.Core\LocalFiles.Core.csproj" />
     <Resource Include="app.ico" />

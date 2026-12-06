@@ -6,6 +6,11 @@ on:
     tags: ['v*']
   pull_request:
   workflow_dispatch:
+    inputs:
+      publish:
+        description: "Publish these builds as the GitHub Release for VERSION"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -73,6 +78,20 @@ jobs:
           dotnet build windows/LocalFiles.Cli -c Release
           nohup dotnet windows/LocalFiles.Cli/bin/Release/net8.0/localfiles-server.dll /tmp/interop 4321 47999 Interop > /tmp/interop.log 2>&1 &
           for i in $(seq 1 30); do curl -sf localhost:47999/api/info && break; sleep 1; done
+      - name: Check Bonjour sees the C# server, and the C# browser sees Bonjour services
+        run: |
+          # 1. Apple's mDNS stack must see the service the C# code announces.
+          (dns-sd -B _localfiles._tcp local. > /tmp/browse.txt 2>&1 &) ; sleep 6; pkill dns-sd || true
+          cat /tmp/browse.txt
+          grep -q "Interop" /tmp/browse.txt
+          # 2. The C# browser must find a service announced by Apple's mDNS stack.
+          mkdir -p /tmp/fake/api && printf '{"app":"localfiles","protocol":1,"id":"fake-mac","name":"Fake Mac","platform":"macos"}' > /tmp/fake/api/info
+          (cd /tmp/fake && nohup python3 -m http.server 48010 > /dev/null 2>&1 &)
+          (dns-sd -R "Fake Mac" _localfiles._tcp local. 48010 id=fake-mac > /dev/null 2>&1 &)
+          sleep 2
+          dotnet windows/LocalFiles.Cli/bin/Release/net8.0/localfiles-server.dll --browse | tee /tmp/csbrowse.txt
+          grep -q "found Fake Mac" /tmp/csbrowse.txt
+          pkill dns-sd || true
       - name: Test
         env:
           TEST_RUNNER_LF_INTEROP_PORT: "47999"
@@ -105,9 +124,10 @@ jobs:
           name: LocalFiles-Apple
           path: out/*
 
-  # Every push to main publishes (or refreshes) the GitHub Release for the version in VERSION.
+  # Publishing is manual (Actions › Build and release › Run workflow › publish), only after a build
+  # has been tested on real devices.
   release:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'workflow_dispatch' && inputs.publish
     needs: [windows, apple]
     runs-on: ubuntu-latest
     steps:

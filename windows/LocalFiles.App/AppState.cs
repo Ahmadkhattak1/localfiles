@@ -23,6 +23,7 @@ public sealed class AppState : IDisposable
         _ui = ui;
         Discovery = new Discovery(Settings.DeviceId);
         Discovery.Changed += () => OnUi(SyncPeers);
+        Discovery.Log += m => Log.Write(m);
         Transfers = new TransferManager(Settings, ui);
     }
 
@@ -78,6 +79,7 @@ public sealed class AppState : IDisposable
         catch (Exception e)
         {
             ServerError = $"Could not start sharing: {e.Message}";
+            Log.Write($"StartSharing failed: {e}");
         }
         Raise();
     }
@@ -87,6 +89,7 @@ public sealed class AppState : IDisposable
         var s = new FileServer(Settings.DeviceId, Settings.DeviceName, "windows", Settings.Pin, Roots(), Settings.AllowUploads);
         s.Activity += m => OnUi(() =>
         {
+            Log.Write(m);
             Activity.Insert(0, $"{DateTime.Now:HH:mm}  {m}");
             while (Activity.Count > 100) Activity.RemoveAt(Activity.Count - 1);
             Changed?.Invoke();

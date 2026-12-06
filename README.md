@@ -39,7 +39,9 @@ Go to **[Releases](../../releases)** and download the file for your device:
 ### Windows
 
 1. Run `LocalFiles-Setup-x.y.z.exe`. It installs for your user only, so no admin rights are needed.
-   (Or unzip the portable zip and run `LocalFiles.exe`.)
+   (Or unzip the portable zip and run `LocalFiles.exe`.) Closing the window keeps LocalFiles running in the
+   system tray so sharing continues; right-click the tray icon to quit. If something goes wrong, details are in
+   `%LOCALAPPDATA%\LocalFiles\localfiles.log`.
 2. SmartScreen may say "Windows protected your PC" because the app isn't code-signed: click **More info › Run anyway**.
 3. When Windows Firewall asks, allow LocalFiles on **Private networks**. Your Wi‑Fi must be set to *Private*
    (Settings › Network & internet › Wi‑Fi › your network › *Private network*), or other devices can't see or reach the PC.
@@ -108,8 +110,9 @@ dotnet run --project LocalFiles.App
 There's also a headless server (`windows/LocalFiles.Cli`, runs on Windows, macOS and Linux):
 `dotnet run --project windows/LocalFiles.Cli -- <folder> <pin>`, and `-- --browse` lists the devices it can see.
 
-Releases are built by GitHub Actions (`.github/workflows/build.yml`). Every push to `main` builds every
-platform and publishes (or refreshes) the GitHub Release for the version in `VERSION`; bump it for a new release. CI also runs the Swift
+Every push builds every platform with GitHub Actions (`.github/workflows/build.yml`); the files are on each run's
+page under *Artifacts*. Publishing a Release is manual: *Actions › Build and release › Run workflow*, tick *publish*.
+It publishes the version in `VERSION`. CI also runs the Swift
 client against the C# server to check the two implementations agree.
 
 ## Layout
