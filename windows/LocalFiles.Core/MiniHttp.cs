@@ -80,8 +80,8 @@ public static class HttpResponse
 {
     static string Reason(int code) => code switch
     {
-        200 => "OK", 400 => "Bad Request", 401 => "Unauthorized", 403 => "Forbidden", 404 => "Not Found",
-        409 => "Conflict", 429 => "Too Many Requests", _ => "Internal Server Error",
+        200 => "OK", 206 => "Partial Content", 400 => "Bad Request", 401 => "Unauthorized", 403 => "Forbidden", 404 => "Not Found",
+        409 => "Conflict", 413 => "Content Too Large", 415 => "Unsupported Media Type", 416 => "Range Not Satisfiable", 429 => "Too Many Requests", _ => "Internal Server Error",
     };
 
     public static async Task WriteHeadAsync(Stream s, int status, string contentType, long length,
@@ -138,4 +138,39 @@ public sealed class LimitedStream(Stream inner, long length) : Stream
     public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
     public override void SetLength(long value) => throw new NotSupportedException();
     public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+}
+
+/// Buffers reads (so header parsing isn't a syscall per byte); writes go straight through.
+public sealed class ReadBufferedStream(Stream inner, int size = 1 << 16) : Stream
+{
+    readonly byte[] _buf = new byte[size];
+    int _pos, _len;
+    public override bool CanRead => true;
+    public override bool CanSeek => false;
+    public override bool CanWrite => true;
+    public override long Length => throw new NotSupportedException();
+    public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+    public override void Flush() => inner.Flush();
+    public override Task FlushAsync(CancellationToken ct) => inner.FlushAsync(ct);
+    public override int Read(byte[] buffer, int offset, int count) => ReadAsync(buffer.AsMemory(offset, count)).AsTask().GetAwaiter().GetResult();
+    public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken ct = default)
+    {
+        if (_pos == _len)
+        {
+            if (buffer.Length >= _buf.Length) return await inner.ReadAsync(buffer, ct);
+            _pos = 0;
+            _len = await inner.ReadAsync(_buf, ct);
+            if (_len == 0) return 0;
+        }
+        int n = Math.Min(buffer.Length, _len - _pos);
+        _buf.AsMemory(_pos, n).CopyTo(buffer);
+        _pos += n;
+        return n;
+    }
+    public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken ct) => ReadAsync(buffer.AsMemory(offset, count), ct).AsTask();
+    public override void Write(byte[] buffer, int offset, int count) => inner.Write(buffer, offset, count);
+    public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken ct = default) => inner.WriteAsync(buffer, ct);
+    public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken ct) => inner.WriteAsync(buffer, offset, count, ct);
+    public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+    public override void SetLength(long value) => throw new NotSupportedException();
 }
