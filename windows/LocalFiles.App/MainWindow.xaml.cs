@@ -23,6 +23,31 @@ public partial class MainWindow : Window
         S.Peers.CollectionChanged += (_, _) => Refresh();
         S.Transfers.Items.CollectionChanged += (_, _) => Refresh();
         Refresh();
+        Updater.Changed += () => Dispatcher.BeginInvoke(ShowUpdate);
+        ShowUpdate();
+    }
+
+    void ShowUpdate()
+    {
+        var st = Updater.State;
+        UpdateCard.Visibility = st == Updater.Phase.Idle ? Visibility.Collapsed : Visibility.Visible;
+        UpdateProgress.Visibility = st == Updater.Phase.Downloading ? Visibility.Visible : Visibility.Collapsed;
+        UpdateProgress.Value = Updater.Progress;
+        (UpdateTitle.Text, UpdateSub.Text) = st switch
+        {
+            Updater.Phase.Downloading => ($"Downloading {Updater.Latest}…", $"{Updater.Progress:P0}"),
+            Updater.Phase.Installing => ($"Installing {Updater.Latest}…", "LocalFiles will reopen in a moment"),
+            Updater.Phase.Failed => ("Update didn't finish", "Click to get it from GitHub instead"),
+            _ when !Updater.Installed => ($"Version {Updater.Latest} is out", "Click to download it from GitHub"),
+            _ => ($"Update to {Updater.Latest}", "Click to install and restart"),
+        };
+        UpdateCard.ToolTip = $"You have {Updater.Current}. Release notes: {Updater.ReleasePage}";
+    }
+
+    void Update_Click(object sender, System.Windows.Input.MouseButtonEventArgs e)
+    {
+        if (Updater.State == Updater.Phase.Failed) Updater.Open(Updater.ReleasePage);
+        else _ = Updater.UpdateNowAsync();
     }
 
     void Refresh()

@@ -19,6 +19,7 @@ import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.North
 import androidx.compose.material.icons.outlined.South
+import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -35,9 +36,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.localfiles.Transfer
+import app.localfiles.Updater
 import app.localfiles.core.Format
 
 val Green = Color(0xFF15803D)
@@ -132,5 +135,33 @@ fun SectionHeader(title: String, info: Pair<String, String>? = null, trailing: (
         if (info != null) InfoButton(info.first, info.second)
         Spacer(Modifier.weight(1f))
         trailing?.invoke()
+    }
+}
+
+/** Shown only when a newer release exists. Never a popup. */
+@Composable
+fun UpdateBanner() {
+    val u = Updater
+    val ctx = LocalContext.current
+    val v = u.latest ?: return
+    if (u.phase == Updater.Phase.Idle) return
+    val (title, sub) = when (u.phase) {
+        Updater.Phase.Downloading -> "Downloading $v…" to "${(u.progress * 100).toInt()}%"
+        Updater.Phase.Ready -> "Install $v" to "Tap to open the installer"
+        Updater.Phase.Failed -> "Update didn't finish" to "Tap to get it from GitHub instead"
+        Updater.Phase.NeedsReinstall -> "Version $v needs a fresh install" to "It's signed differently. Uninstall this one, then install it from GitHub."
+        else -> "Update to $v" to "Tap to download and install"
+    }
+    Surface(color = MaterialTheme.colorScheme.secondaryContainer, modifier = Modifier.fillMaxWidth().clickable { u.updateNow(ctx) }) {
+        Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Outlined.SystemUpdate, null, Modifier.size(18.dp))
+                Spacer(Modifier.width(10.dp))
+                Text(title, style = MaterialTheme.typography.titleSmall)
+            }
+            Text(sub, Modifier.padding(start = 28.dp), style = MaterialTheme.typography.bodySmall)
+            if (u.phase == Updater.Phase.Downloading)
+                LinearProgressIndicator({ u.progress }, Modifier.fillMaxWidth().padding(top = 6.dp))
+        }
     }
 }

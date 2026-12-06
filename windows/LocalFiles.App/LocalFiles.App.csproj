@@ -9,7 +9,7 @@
     <AssemblyName>LocalFiles</AssemblyName>
     <RootNamespace>LocalFiles.App</RootNamespace>
     <ApplicationIcon>app.ico</ApplicationIcon>
-    <Version>0.1.0</Version>
+    <Version>0.2.0</Version> <!-- CI overrides this from /VERSION -->
     <Product>LocalFiles</Product>
     <Company>LocalFiles</Company>
     <UseWindowsForms>true</UseWindowsForms> <!-- only for the system tray icon -->

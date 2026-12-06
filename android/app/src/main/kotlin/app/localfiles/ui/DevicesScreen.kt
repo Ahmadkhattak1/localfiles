@@ -110,6 +110,7 @@ fun DevicesScreen(modifier: Modifier) {
                     }
                 }
             }
+            UpdateBanner()
             if (st.discovery.scanning) LinearProgressIndicator(Modifier.fillMaxWidth())
             st.discovery.error?.let {
                 Text(it, Modifier.padding(16.dp), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
