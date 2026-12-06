@@ -1,8 +1,8 @@
-name: Build
+name: Build and release
 
 on:
   push:
-    branches: [main]
+    branches: [main, native]
     tags: ['v*']
   pull_request:
   workflow_dispatch:
@@ -11,65 +11,46 @@ permissions:
   contents: write
 
 jobs:
-  test:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: subosito/flutter-action@v2
-        with: { channel: stable, cache: true }
-      - run: flutter pub get
-      - run: flutter analyze
-      - run: flutter test
-
-  macos-and-ios:
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: subosito/flutter-action@v2
-        with: { channel: stable, cache: true }
-      - run: flutter pub get
-      - name: Build macOS app
-        run: |
-          flutter build macos --release
-          cd build/macos/Build/Products/Release
-          ditto -c -k --sequesterRsrc --keepParent LocalFiles.app "$GITHUB_WORKSPACE/LocalFiles-macOS.zip"
-      - name: Build iOS app (unsigned)
-        run: |
-          flutter build ios --release --no-codesign
-          mkdir -p Payload
-          cp -R build/ios/iphoneos/Runner.app Payload/
-          zip -qr LocalFiles-iOS-unsigned.ipa Payload
-      - uses: actions/upload-artifact@v4
-        with:
-          name: LocalFiles-macOS
-          path: LocalFiles-macOS.zip
-      - uses: actions/upload-artifact@v4
-        with:
-          name: LocalFiles-iOS-unsigned
-          path: LocalFiles-iOS-unsigned.ipa
-      - if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
-        with:
-          files: |
-            LocalFiles-macOS.zip
-            LocalFiles-iOS-unsigned.ipa
-
   windows:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: subosito/flutter-action@v2
-        with: { channel: stable, cache: true }
-      - run: flutter pub get
-      - run: flutter build windows --release
-      - name: Zip
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Test core
+        run: dotnet test windows/LocalFiles.Tests -c Release
+      - name: Publish app
+        run: >
+          dotnet publish windows/LocalFiles.App -c Release -r win-x64 --self-contained
+          -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true
+          -p:IncludeNativeLibrariesForSelfExtract=true -p:PublishReadyToRun=true
+          -p:DebugType=none -o out/win-x64
+      - name: Version
+        id: v
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then echo "version=${GITHUB_REF#refs/tags/v}" >> $GITHUB_OUTPUT; else echo "version=0.1.0" >> $GITHUB_OUTPUT; fi
+      - name: Build installer
         shell: pwsh
-        run: Compress-Archive -Path build/windows/x64/runner/Release/* -DestinationPath LocalFiles-Windows.zip
+        run: |
+          if (-not (Get-Command iscc -ErrorAction SilentlyContinue)) {
+            $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+            if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
+          }
+          $iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
+          if (-not $iscc) { $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
+          & $iscc /DAppVersion=${{ steps.v.outputs.version }} windows/installer/LocalFiles.iss
+          Compress-Archive -Path out/win-x64/* -DestinationPath out/LocalFiles-Windows-portable.zip
       - uses: actions/upload-artifact@v4
         with:
           name: LocalFiles-Windows
-          path: LocalFiles-Windows.zip
+          path: |
+            out/LocalFiles-Setup-*.exe
+            out/LocalFiles-Windows-portable.zip
       - if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: LocalFiles-Windows.zip
+          files: |
+            out/LocalFiles-Setup-*.exe
+            out/LocalFiles-Windows-portable.zip
