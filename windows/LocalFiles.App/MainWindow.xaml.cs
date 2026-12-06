@@ -73,11 +73,19 @@ public partial class MainWindow : Window
         if (lines.Count > 0 && S.Settings.ClipboardEnabled && S.ClipboardTargets > 0) lines.Add("Clipboard is shared: copy on one, paste on the other.");
         ConnectedCard.Visibility = lines.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         ConnectedText.Text = string.Join("\n", lines);
+        FirewallCard.Visibility = S.Sharing && !Firewall.IsAllowed() ? Visibility.Visible : Visibility.Collapsed;
         var targets = S.ClipboardTargets;
         ClipboardHint.Text = !S.Settings.ClipboardEnabled ? "Turn it on here and on your other devices."
+            : !S.Sharing ? "Turn on sharing above too, so text copied on your other devices can arrive here."
             : targets > 0 ? $"Copies go to {targets} connected device{(targets == 1 ? "" : "s")} right away."
             : "Waiting for a connected device with clipboard sharing on. Open your other device once here and tick \"Trust this PC\" so it stays connected.";
         NoTransfers.Visibility = S.Transfers.Items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    async void AllowFirewall_Click(object sender, RoutedEventArgs e)
+    {
+        if (!await Firewall.AllowAsync()) AppState.ShowError(this, "LocalFiles wasn't added to Windows Firewall. You can allow it in Windows Security › Firewall & network protection › Allow an app through firewall.");
+        Refresh();
     }
 
     void Nav_SelectionChanged(object sender, SelectionChangedEventArgs e)

@@ -146,3 +146,50 @@ public static class ShellThumbnails
         finally { Marshal.ReleaseComObject(factory); }
     }
 }
+
+/// Windows Firewall rule that lets other devices connect to LocalFiles.
+public static class Firewall
+{
+    const string RuleName = "LocalFiles";
+    static bool? _allowed;
+    static DateTime _checked;
+
+    static string ExePath => Environment.ProcessPath ?? System.Diagnostics.Process.GetCurrentProcess().MainModule!.FileName;
+
+    /// True if an inbound allow rule for this exe exists (cached for a minute; netsh needs no admin to read).
+    public static bool IsAllowed()
+    {
+        if (_allowed != null && DateTime.UtcNow - _checked < TimeSpan.FromMinutes(1)) return _allowed.Value;
+        _checked = DateTime.UtcNow;
+        try
+        {
+            var psi = new System.Diagnostics.ProcessStartInfo("netsh", "advfirewall firewall show rule name=all dir=in verbose")
+            { RedirectStandardOutput = true, UseShellExecute = false, CreateNoWindow = true };
+            using var p = System.Diagnostics.Process.Start(psi)!;
+            var output = p.StandardOutput.ReadToEnd();
+            p.WaitForExit(5000);
+            // Look for an enabled Allow rule whose program is this exe.
+            var blocks = output.Split(new[] { "\r\n\r\n", "\n\n" }, StringSplitOptions.RemoveEmptyEntries);
+            _allowed = blocks.Any(b => b.Contains(ExePath, StringComparison.OrdinalIgnoreCase)
+                                       && System.Text.RegularExpressions.Regex.IsMatch(b, @"Action:\s+Allow", System.Text.RegularExpressions.RegexOptions.IgnoreCase)
+                                       && System.Text.RegularExpressions.Regex.IsMatch(b, @"Enabled:\s+Yes", System.Text.RegularExpressions.RegexOptions.IgnoreCase));
+        }
+        catch { _allowed = true; } // can't tell: don't nag
+        return _allowed.Value;
+    }
+
+    /// Adds the rule (asks for admin once through the usual Windows prompt).
+    public static async Task<bool> AllowAsync()
+    {
+        try
+        {
+            var args = $"/c netsh advfirewall firewall delete rule name=\"{RuleName}\" & netsh advfirewall firewall add rule name=\"{RuleName}\" dir=in action=allow program=\"{ExePath}\" enable=yes profile=private,public,domain";
+            var psi = new System.Diagnostics.ProcessStartInfo("cmd.exe", args) { UseShellExecute = true, Verb = "runas", WindowStyle = System.Diagnostics.ProcessWindowStyle.Hidden };
+            using var p = System.Diagnostics.Process.Start(psi)!;
+            await p.WaitForExitAsync();
+        }
+        catch (Exception e) { Log.Write($"Firewall: {e.Message}"); }
+        _allowed = null;
+        return IsAllowed();
+    }
+}

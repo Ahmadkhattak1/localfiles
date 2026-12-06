@@ -15,6 +15,7 @@ public sealed class AppState : IDisposable
     readonly SemaphoreSlim _syncLock = new(1, 1);
     readonly SemaphoreSlim _linkLock = new(1, 1);
     readonly Dictionary<string, bool> _peerClipboard = [];
+    readonly Dictionary<string, string> _linkErrors = [];
     readonly Dictionary<string, int> _browsing = [];
     Timer? _syncTimer, _linkTimer;
     string _connectedSig = "";
@@ -292,6 +293,12 @@ public sealed class AppState : IDisposable
         lock (_browsing) return _browsing.ContainsKey(peerId);
     }
 
+    public string? LinkError(string peerId)
+    {
+        if (IsConnectedTo(peerId)) return null;
+        lock (_linkErrors) return _linkErrors.GetValueOrDefault(peerId);
+    }
+
     public bool IsConnectedFrom(string peerId) =>
         _server?.ActiveClients().Any(c => c.ClientId == peerId) ?? false;
 
@@ -314,7 +321,7 @@ public sealed class AppState : IDisposable
 
     void CheckConnectedChanged()
     {
-        var sig = string.Join(",", Peers.Select(p => $"{p.Id}:{IsConnectedTo(p.Id)}:{IsConnectedFrom(p.Id)}"))
+        var sig = string.Join(",", Peers.Select(p => $"{p.Id}:{IsConnectedTo(p.Id)}:{IsConnectedFrom(p.Id)}:{LinkError(p.Id)}"))
                   + "|" + string.Join(",", IncomingOnly.Select(c => c.ClientId + c.Name));
         if (sig == _connectedSig) return;
         _connectedSig = sig;
@@ -340,16 +347,18 @@ public sealed class AppState : IDisposable
                     {
                         if (c != null) DropLink(peer.Id);
                         c = await ConnectAsync(peer, null);
-                        if (c == null) continue;
+                        if (c == null) { lock (_linkErrors) _linkErrors[peer.Id] = "Can't sign in: open it once and enter its PIN"; continue; }
                         lock (_links) _links[peer.Id] = c;
                     }
                     var (_, clip) = await c.RootsAsync(); // also the check-in
                     lock (_peerClipboard) _peerClipboard[peer.Id] = clip;
+                    lock (_linkErrors) _linkErrors.Remove(peer.Id);
                 }
                 catch (Exception e)
                 {
                     Log.Write($"Link to {peer.Name}: {e.Message}");
                     DropLink(peer.Id); // signs in again next round
+                    lock (_linkErrors) _linkErrors[peer.Id] = "Can't connect: check that it's on and its firewall allows LocalFiles";
                 }
             }
         }

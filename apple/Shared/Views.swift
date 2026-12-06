@@ -239,6 +239,9 @@ struct DevicesView: View {
                                         .labelStyle(StatusLabelStyle())
                                 }
                             }
+                            if let err = model.linkErrors[p.id], !model.connectedTo.contains(p.id) {
+                                Text(err).font(.caption).foregroundStyle(.orange)
+                            }
                             Text("\(p.platformLabel) · \(p.address)\(model.savedPeers[p.id] != nil ? " · trusted" : "")").font(.caption).foregroundStyle(.secondary)
                         }
                         Spacer()
@@ -416,6 +419,7 @@ struct ShareView: View {
 
     var clipboardHint: String {
         guard model.clipboardEnabled else { return "Text you copy appears on your connected devices instantly, and theirs here. Turn it on on both devices." }
+        guard model.sharing else { return "Turn on sharing above too, so text copied on your other devices can arrive here." }
         let n = model.clipboardTargets
         #if os(iOS)
         let ios = " On iPhone, copied text arrives here automatically; use the clipboard button while browsing to send yours."

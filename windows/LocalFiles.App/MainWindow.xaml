@@ -122,6 +122,7 @@
                                                 <TextBlock Text="{Binding Name}" FontWeight="SemiBold" FontSize="15"/>
                                                 <TextBlock Text="{Binding Converter={StaticResource PeerStatus}}" Foreground="#16A34A" FontWeight="SemiBold" Margin="10,1,0,0" VerticalAlignment="Center"/>
                                             </StackPanel>
+                                            <TextBlock Text="{Binding Converter={StaticResource PeerStatus}, ConverterParameter=error}" Foreground="#B45309" FontSize="12"/>
                                             <TextBlock Style="{StaticResource Sub}">
                                                 <Run Text="{Binding PlatformLabel, Mode=OneWay}"/><Run Text=" · "/><Run Text="{Binding Address, Mode=OneWay}"/><Run Text=" · drop files here to send"/>
                                             </TextBlock>
@@ -152,6 +153,15 @@
                         <StackPanel>
                             <TextBlock x:Name="SharingTitle" Style="{StaticResource H2}"/>
                             <TextBlock x:Name="SharingSub" Style="{StaticResource Sub}"/>
+                        </StackPanel>
+                    </DockPanel>
+                </Border>
+                <Border x:Name="FirewallCard" Style="{StaticResource CardBorder}" Background="#FEF3C7" BorderBrush="#FCD34D" Visibility="Collapsed">
+                    <DockPanel>
+                        <Button DockPanel.Dock="Right" Content="Allow LocalFiles" Style="{StaticResource Primary}" Click="AllowFirewall_Click" VerticalAlignment="Center" Margin="12,0,0,0"/>
+                        <StackPanel>
+                            <TextBlock Text="Windows Firewall may block your other devices" FontWeight="SemiBold"/>
+                            <TextBlock Style="{StaticResource Sub}" TextWrapping="Wrap" Text="Other devices can find this PC but not connect until LocalFiles is allowed through the firewall. Windows asks for permission once."/>
                         </StackPanel>
                     </DockPanel>
                 </Border>

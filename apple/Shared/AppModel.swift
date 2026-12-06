@@ -189,6 +189,8 @@ final class AppModel: ObservableObject {
     /// A folder handed over by Finder's Services › Sync with LocalFiles, waiting for a device to be picked.
     @Published var pendingSyncFolder: URL?
     private var peerClipboard: [String: Bool] = [:]
+    /// Why a trusted device on the network isn't connected, by device id.
+    @Published var linkErrors: [String: String] = [:]
     private var linkTimer: Timer?
     private var linking = false
     #if os(macOS)
@@ -246,16 +248,22 @@ final class AppModel: ObservableObject {
             var c = clients[p.id]
             if let existing = c, existing.peer.host != p.host || existing.peer.port != p.port { clients[p.id] = nil; c = nil }
             if c == nil {
-                guard savedPeers[p.id] != nil else { continue }
-                c = try? await connectSilently(p)
+                guard savedPeers[p.id] != nil else { linkErrors[p.id] = nil; continue }
+                do { c = try await connectSilently(p) } catch {
+                    linkErrors[p.id] = "Can't connect: check that it's on and its firewall allows LocalFiles"
+                    continue
+                }
+                if c == nil { linkErrors[p.id] = "Can't sign in: open it once and enter its PIN"; continue }
             }
             guard let c else { continue }
             do {
                 let (_, clip) = try await c.roots() // also the check-in
                 peerClipboard[p.id] = clip
+                linkErrors[p.id] = nil
             } catch {
                 clients[p.id] = nil
                 peerClipboard[p.id] = nil
+                linkErrors[p.id] = "Can't connect: check that it's on and its firewall allows LocalFiles"
             }
         }
     }
