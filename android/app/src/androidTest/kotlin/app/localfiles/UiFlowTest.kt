@@ -56,8 +56,7 @@ class UiFlowTest {
         ui.waitUntilAtLeastOneExists(hasText("sunset.jpg"), 10_000)
         Screens.shot("05-folder")
         ui.onNodeWithText("sunset.jpg").performClick()
-        ui.waitUntilAtLeastOneExists(hasContentDescription("Download"), 10_000)
-        Thread.sleep(1500) // let the photo load
+        ui.waitUntilAtLeastOneExists(hasContentDescription("Photo preview"), 20_000)
         Screens.shot("06-preview")
         ui.onNodeWithContentDescription("Back").performClick()
         ui.waitUntilAtLeastOneExists(hasText("Shared"), 10_000)

@@ -143,7 +143,7 @@ private fun ImagePreview(f: File) {
     var scale by remember { mutableFloatStateOf(1f) }
     var ox by remember { mutableFloatStateOf(0f) }
     var oy by remember { mutableFloatStateOf(0f) }
-    Image(bmp.asImageBitmap(), null, Modifier.fillMaxSize()
+    Image(bmp.asImageBitmap(), "Photo preview", Modifier.fillMaxSize()
         .pointerInput(Unit) {
             detectTransformGestures { _, pan, zoom, _ ->
                 scale = (scale * zoom).coerceIn(1f, 8f)

@@ -30,7 +30,11 @@ class CoreOnDeviceTest {
         File(dir, "notes.txt").writeText("hello from android")
         val id = Identity.loadOrCreate(File(ctx.filesDir, "test-identity.json"))
         val server = FileServer(id, "Test phone", "android", "2468", listOf(SharedRoot("r", "Share", dir)),
-            AndroidHost(LocalFilesApp.state), File(ctx.cacheDir, "test-up"))
+            object : app.localfiles.core.ServerHost {
+                // Android thumbnails, without saving this test's trusted device into the app's settings.
+                val real = AndroidHost(LocalFilesApp.state)
+                override fun thumbnail(file: File, size: Int) = real.thumbnail(file, size)
+            }, File(ctx.cacheDir, "test-up"))
         val port = server.start(0)
         try {
             val info = PeerClient.probe("127.0.0.1", port)
