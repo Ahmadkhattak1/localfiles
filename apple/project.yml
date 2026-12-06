@@ -1,0 +1,107 @@
+name: LocalFiles
+options:
+  bundleIdPrefix: com.ahmadkhattak
+  deploymentTarget:
+    macOS: "13.0"
+    iOS: "16.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    SWIFT_STRICT_CONCURRENCY: minimal
+    DEVELOPMENT_TEAM: ""
+    CODE_SIGN_STYLE: Automatic
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    DEAD_CODE_STRIPPING: YES
+targets:
+  LocalFiles-macOS:
+    type: application
+    platform: macOS
+    sources:
+      - path: Shared
+      - path: Resources
+    settings:
+      base:
+        PRODUCT_NAME: LocalFiles
+        PRODUCT_BUNDLE_IDENTIFIER: com.ahmadkhattak.localfiles
+        ENABLE_HARDENED_RUNTIME: YES
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.utilities
+        CODE_SIGN_IDENTITY: "-"
+    info:
+      path: macOS/Info.plist
+      properties:
+        CFBundleDisplayName: LocalFiles
+        LSApplicationCategoryType: public.app-category.utilities
+        NSLocalNetworkUsageDescription: LocalFiles finds your other devices on this network and shares files with them.
+        NSBonjourServices: [_localfiles._tcp]
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+        NSDesktopFolderUsageDescription: Your other devices can browse this folder when you share it.
+        NSDocumentsFolderUsageDescription: Your other devices can browse this folder when you share it.
+        NSDownloadsFolderUsageDescription: LocalFiles saves downloaded files here, and your other devices can browse it when you share it.
+        NSRemovableVolumesUsageDescription: Your other devices can browse this drive when you share it.
+        NSNetworkVolumesUsageDescription: Your other devices can browse this drive when you share it.
+    # Not sandboxed: LocalFiles shares real folders the user picks (e.g. the home folder).
+    entitlements:
+      path: macOS/LocalFiles.entitlements
+      properties:
+        com.apple.security.app-sandbox: false
+        com.apple.security.network.server: true
+        com.apple.security.network.client: true
+
+  LocalFiles-iOS:
+    type: application
+    platform: iOS
+    sources:
+      - path: Shared
+      - path: Resources
+    settings:
+      base:
+        PRODUCT_NAME: LocalFiles
+        PRODUCT_BUNDLE_IDENTIFIER: com.ahmadkhattak.localfiles
+        TARGETED_DEVICE_FAMILY: "1,2"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    info:
+      path: iOS/Info.plist
+      properties:
+        CFBundleDisplayName: LocalFiles
+        UILaunchScreen: {}
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: true
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        NSLocalNetworkUsageDescription: LocalFiles finds your other devices on this network and shares files with them.
+        NSBonjourServices: [_localfiles._tcp]
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+        NSPhotoLibraryUsageDescription: Pick photos and videos to send to your other devices.
+
+  LocalFilesTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: Tests
+      - path: Shared
+        excludes: [Views.swift, BrowserView.swift]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.ahmadkhattak.localfiles.tests
+        GENERATE_INFOPLIST_FILE: YES
+        CODE_SIGN_IDENTITY: "-"
+
+schemes:
+  LocalFiles-macOS:
+    build:
+      targets:
+        LocalFiles-macOS: all
+    test:
+      targets: [LocalFilesTests]
+  LocalFiles-iOS:
+    build:
+      targets:
+        LocalFiles-iOS: all

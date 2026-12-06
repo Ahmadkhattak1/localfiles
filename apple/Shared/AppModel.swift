@@ -1,5 +1,8 @@
 import Foundation
 import SwiftUI
+#if os(iOS)
+import UIKit
+#endif
 
 /// Persistent settings in UserDefaults.
 struct Settings {
@@ -127,6 +130,8 @@ final class AppModel: ObservableObject {
     let deviceId = Settings.deviceId
     let discovery: Discovery
     private var server: FileServer?
+    /// Signed-in connections to other devices, by device id.
+    var clients: [String: PeerClient] = [:]
 
     @Published var sharing = false
     @Published var serverError: String?
