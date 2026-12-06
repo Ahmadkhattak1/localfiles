@@ -1,17 +1,25 @@
 # LocalFiles
 
-Browse, search and move files between your own devices on the same Wi‑Fi or home network.
+Browse, search and move files between your own devices on the same Wi‑Fi or home network, encrypted and with no cloud.
 Native apps for **Mac** and **iPhone** (Swift/SwiftUI) and **Windows** (C#/WPF). They all speak
 the same small protocol ([docs/PROTOCOL.md](docs/PROTOCOL.md)), so any device works with any other:
 Mac↔Windows, Mac↔Mac, Windows↔Windows, iPhone↔computer, and as many devices at once as you like.
-Android is planned (Kotlin) and will use the same protocol.
+Android (Kotlin) uses the same protocol.
 
-- **Share this device**: turn sharing on, pick which folders others may see, and set a PIN.
-- **Devices**: other devices with sharing on show up automatically (Bonjour/mDNS).
-  You can also add one by IP address or scan the network.
-- **Browse a device**: open folders, search by file name, download files or whole folders,
-  send files or folders into the folder you're looking at (drag and drop works on Mac and Windows),
-  and create folders.
+## Features
+
+- **Find devices automatically** on the network (Bonjour/mDNS), or add one by IP address or scan the network.
+- **Browse and search** another device's shared folders, download files or whole folders, upload, create folders and delete (to the Trash / Recycle Bin).
+- **Encrypted**: every connection uses TLS, and each device is recognised by its certificate fingerprint.
+- **Trusted devices**: enter a device's PIN once, tick *Trust*, and it signs in by itself from then on. You can remove trusted devices at any time.
+- **Choose what to share**: share only the folders you pick, and make any of them **read-only**.
+- **Send quickly**: drag files onto a device (Mac and Windows), right-click › **Send to › LocalFiles** in Explorer,
+  **Services › Send with LocalFiles** in Finder, or **Open in › LocalFiles** from the iPhone share sheet.
+- **Fast, resumable transfers**: up to 4 files at once with progress, and an interrupted download or upload picks up where it stopped.
+- **Previews**: thumbnails for photos, videos and PDFs, and a quick preview before you download.
+- **Clipboard sharing**: send your clipboard text to another device, or fetch theirs (off until you turn it on).
+- **Folder sync**: keep a local folder and a folder on another device in step, both ways. Conflicts keep both copies,
+  and nothing is deleted on the first sync.
 - Downloads go to your **Downloads** folder on Mac and Windows, and to
   **Files › On My iPhone › LocalFiles › Received** on iPhone.
 
@@ -71,10 +79,15 @@ A paid Apple Developer account gives one-year signing and TestFlight.
 1. On each device: open LocalFiles, go to **Share this device**, and turn sharing **on**. Note the PIN (or set your own).
    On a computer, choose which folders to share (the default is your home folder).
 2. On the device you're working from, open **Devices**. The others appear within a few seconds.
-   Open one and enter its PIN (tick *Remember* so you won't be asked again).
-3. Browse and search. Double-click (Mac/Windows) or tap (iPhone) a file to download it. Select several and use **Download**.
-   Use **Send here** / **Send files…**, or drag files onto the window, to copy files into the folder you're viewing.
+   Open one and enter its PIN. Tick **Trust this device** so you're never asked again.
+3. Browse and search. Select a file to see a preview, double-click (Mac/Windows) or tap (iPhone) to open it,
+   or select several and use **Download**. Use **Send here** / **Send files…**, or drag files onto the window,
+   to copy files into the folder you're viewing.
 4. **Transfers** shows progress, lets you cancel, and opens finished downloads.
+5. **Sync**: in a folder on another device, choose **Sync this folder…** and pick a local folder. LocalFiles keeps them
+   in step every 30 seconds while it's running (on iPhone, while the app is open).
+6. **Clipboard**: turn on *Clipboard sharing* under *Share this device* on both devices, then use the clipboard button
+   while browsing to send or get text.
 
 **A device doesn't show up?** Check that both are on the same network and sharing is on. On Windows, check
 that the network is *Private* and the firewall allowed LocalFiles. Guest Wi‑Fi and many office networks
@@ -82,11 +95,16 @@ stop devices from seeing each other. Then try **Add by IP** with the address sho
 
 ## Security
 
-- To connect, a device must prove it knows the PIN (an HMAC challenge, so the PIN itself never crosses the network).
-  After 5 wrong PINs an address is locked out for a while. Changing the PIN signs everyone out.
+- All traffic is encrypted with TLS. Each device makes its own certificate the first time it runs, and its
+  fingerprint is shown under *Share this device*. Once you trust a device, LocalFiles refuses to connect if its
+  certificate ever changes.
+- To connect, a device must prove it knows the PIN (an HMAC challenge tied to the server's certificate, so the PIN
+  never crosses the network). Repeated wrong PINs lock that address out for longer and longer, up to an hour.
+  Changing the PIN signs out everyone who used it; trusted devices stay trusted until you remove them.
 - Devices can only reach files inside the folders you share; paths and symlinks that lead outside are refused.
-- Uploads never overwrite: a file that already exists is saved as `name (1).ext`.
-- **Traffic is not encrypted in v0.1.** Use LocalFiles on networks you trust, like your home Wi‑Fi.
+  Read-only folders refuse uploads and deletes.
+- Uploads never overwrite (a file that already exists is saved as `name (1).ext`), except sync, which keeps both
+  copies on a conflict. Deletes go to the Trash / Recycle Bin.
 - iPhone shares only the app's own folder, because iOS doesn't let apps share the whole phone. Keep the app open
   while other devices use it, because iOS pauses apps in the background.
 
@@ -113,7 +131,8 @@ There's also a headless server (`windows/LocalFiles.Cli`, runs on Windows, macOS
 Every push builds every platform with GitHub Actions (`.github/workflows/build.yml`); the files are on each run's
 page under *Artifacts*. Publishing a Release is manual: *Actions › Build and release › Run workflow*, tick *publish*.
 It publishes the version in `VERSION`. CI also runs the Swift
-client against the C# server to check the two implementations agree.
+client against the C# server over TLS to check the implementations agree. Each push to `main` or `native`
+refreshes an unpublished draft release called *Test build* for trying a build before it's released.
 
 ## Layout
 
