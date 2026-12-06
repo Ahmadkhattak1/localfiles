@@ -1,10 +1,9 @@
 # LocalFiles
 
 Browse, search and move files between your own devices on the same Wi‑Fi or home network, encrypted and with no cloud.
-Native apps for **Mac** and **iPhone** (Swift/SwiftUI) and **Windows** (C#/WPF). They all speak
-the same small protocol ([docs/PROTOCOL.md](docs/PROTOCOL.md)), so any device works with any other:
-Mac↔Windows, Mac↔Mac, Windows↔Windows, iPhone↔computer, and as many devices at once as you like.
-Android (Kotlin) uses the same protocol.
+Native apps for **Mac** and **iPhone** (Swift/SwiftUI), **Windows** (C#/WPF) and **Android** (Kotlin/Jetpack Compose).
+They all speak the same small protocol ([docs/PROTOCOL.md](docs/PROTOCOL.md)), so any device works with any other:
+Mac↔Windows, Mac↔Mac, Windows↔Windows, phone↔computer, and as many devices at once as you like.
 
 ## Features
 
@@ -32,6 +31,7 @@ Go to **[Releases](../../releases)** and download the file for your device:
 | Mac (Apple Silicon and Intel, macOS 13+) | `LocalFiles-x.y.z-macOS.dmg` |
 | Windows 10/11 (64-bit) | `LocalFiles-Setup-x.y.z.exe` (installer) or `LocalFiles-Windows-portable.zip` |
 | iPhone / iPad (iOS 16+) | `LocalFiles-x.y.z-iOS-unsigned.ipa` (needs signing, see below) |
+| Android 10+ | `LocalFiles-x.y.z-Android.apk` |
 
 ### Mac
 
@@ -53,6 +53,15 @@ Go to **[Releases](../../releases)** and download the file for your device:
 2. SmartScreen may say "Windows protected your PC" because the app isn't code-signed: click **More info › Run anyway**.
 3. When Windows Firewall asks, allow LocalFiles on **Private networks**. Your Wi‑Fi must be set to *Private*
    (Settings › Network & internet › Wi‑Fi › your network › *Private network*), or other devices can't see or reach the PC.
+
+### Android
+
+1. Download `LocalFiles-x.y.z-Android.apk` on the phone and open it. Android asks to allow installs from your
+   browser or Files app the first time: allow it, then tap **Install**.
+2. To share the phone's storage, open **This phone**, tap **Allow**, and turn on *Allow access to manage all files*
+   for LocalFiles. Without it you can still browse other devices, download and send files.
+3. Allow notifications: while sharing or transferring, LocalFiles shows a notification so Android keeps it running.
+4. To send files from any app, use **Share › LocalFiles**, then pick a device and a folder.
 
 ### iPhone
 
@@ -118,6 +127,15 @@ xcodebuild test -project LocalFiles.xcodeproj -scheme LocalFiles-macOS -destinat
 open LocalFiles.xcodeproj    # run LocalFiles-macOS or LocalFiles-iOS
 ```
 
+**Android** (JDK 17, Android SDK):
+```bash
+cd android
+./gradlew -p core test          # protocol core, plain JVM tests
+./gradlew assembleDebug         # app/build/outputs/apk/debug/app-debug.apk
+```
+`android/core` also has a headless server: `./gradlew -p core installDist` then
+`core/build/install/localfiles-core/bin/localfiles-core serve <folder> <pin>`.
+
 **Windows** (.NET 8 SDK):
 ```powershell
 cd windows
@@ -140,6 +158,7 @@ refreshes an unpublished draft release called *Test build* for trying a build be
 apple/      Swift: Shared/ (server, client, Bonjour, SwiftUI screens), Tests/, project.yml (XcodeGen)
 windows/    C#: LocalFiles.Core (server, client, mDNS, transfers), LocalFiles.App (WPF),
             LocalFiles.Cli (headless server), LocalFiles.Tests, installer/ (Inno Setup)
+android/   Kotlin: core/ (protocol: TLS identity, server, client, sync; JVM-tested), app/ (Compose UI, NSD, service)
 docs/       PROTOCOL.md: the wire protocol every app implements
 ```
 

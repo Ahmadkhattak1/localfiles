@@ -127,17 +127,89 @@ jobs:
           name: LocalFiles-Apple
           path: out/*
 
+  android:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash -eo pipefail {0}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Version
+        id: v
+        run: echo "version=$(cat VERSION | tr -d '[:space:]')" >> $GITHUB_OUTPUT
+      - name: Test protocol core (JVM)
+        run: cd android && ./gradlew --no-daemon -p core test installDist
+      - name: Release signing key
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            echo "LF_KEYSTORE_FILE=$RUNNER_TEMP/release.jks" >> $GITHUB_ENV
+            echo "LF_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD" >> $GITHUB_ENV
+          else
+            echo "::warning::ANDROID_KEYSTORE_B64 secret not set: the APK is signed with a throwaway debug key, so later builds can't update it in place."
+          fi
+      - name: Build APKs
+        run: |
+          cd android
+          # Debug first: it creates the debug key that release falls back to when no signing secret is set.
+          ./gradlew --no-daemon assembleDebug assembleDebugAndroidTest
+          ./gradlew --no-daemon assembleRelease
+          mkdir -p ../out
+          cp app/build/outputs/apk/release/app-release.apk ../out/LocalFiles-${{ steps.v.outputs.version }}-Android.apk
+          ls -la ../out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LocalFiles-Android
+          path: out/*.apk
+      - name: Start a desktop LocalFiles server for the emulator tests
+        run: |
+          mkdir -p /tmp/Shared && cp -r android/ci/fixtures/. /tmp/Shared/
+          nohup android/core/build/install/localfiles-core/bin/localfiles-core serve /tmp/Shared 4321 47999 "LocalFiles CLI" > /tmp/cli-server.log 2>&1 &
+          for i in $(seq 1 30); do curl -skf https://127.0.0.1:47999/api/info && break; sleep 1; done
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Test in the Android emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          emulator-options: -no-snapshot -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
+          script: bash android/ci/emulator-test.sh
+      - name: Server log
+        if: always()
+        run: cat /tmp/cli-server.log || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Android-emulator-screenshots
+          path: out/screens
+
   # Publishing is manual (Actions › Build and release › Run workflow › publish), only after a build
   # has been tested on real devices.
   release:
     if: github.event_name == 'workflow_dispatch' && inputs.publish
-    needs: [windows, apple]
+    needs: [windows, apple, android]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           path: dist
+          pattern: LocalFiles-*
           merge-multiple: true
       - id: v
         run: echo "version=$(cat VERSION | tr -d '[:space:]')" >> $GITHUB_OUTPUT
@@ -154,12 +226,13 @@ jobs:
   # devices before anything is published.
   test-build:
     if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/native')
-    needs: [windows, apple]
+    needs: [windows, apple, android]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
         with:
           path: dist
+          pattern: LocalFiles-*
           merge-multiple: true
       - name: Replace the draft test release
         env:
