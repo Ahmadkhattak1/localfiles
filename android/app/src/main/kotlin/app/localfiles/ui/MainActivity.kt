@@ -104,7 +104,7 @@ fun AppRoot() {
 @Composable
 fun HomeScreen(tab: Int) {
     val st = LocalFilesApp.state
-    if (tab != 0) BackHandler { Nav.home(0) }
+    BackHandler(enabled = tab != 0 || Nav.stack.size > 1) { if (!Nav.pop()) Nav.home(0) }
     Scaffold(
         bottomBar = {
             NavigationBar {

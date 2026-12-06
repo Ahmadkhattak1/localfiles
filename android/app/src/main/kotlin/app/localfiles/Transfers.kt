@@ -59,6 +59,8 @@ class Transfers(private val st: AppState) {
         private set
     private val gate = Semaphore(4)
     private var nextId = 1L
+    /** Id the next transfer will get, so a screen can follow the transfers it starts. */
+    val upcomingId: Long get() = nextId
 
     private fun recount() {
         active = list.count { !it.finished }

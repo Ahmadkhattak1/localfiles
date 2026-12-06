@@ -39,6 +39,10 @@ class BrowserModel(val st: AppState, val peer: PeerInfo, val client: PeerClient)
     var sort by mutableIntStateOf(st.settings.sortMode)
     var showHidden by mutableStateOf(st.settings.showHidden)
 
+    /** Transfers started from this screen have ids from here on; they show in the bar at the top. */
+    var bannerFrom by mutableStateOf<Long?>(null)
+    fun bannerItems() = bannerFrom?.let { from -> st.transfers.list.filter { it.id >= from && it.peerName == peer.name }.reversed() }.orEmpty()
+
     private var job: Job? = null
     val thumbs get() = "thumb" in peer.features
     val writable get() = root?.readOnly == false
@@ -126,22 +130,22 @@ class BrowserModel(val st: AppState, val peer: PeerInfo, val client: PeerClient)
 
     fun download(list: List<RemoteEntry>) {
         val r = root ?: return
+        bannerFrom = st.transfers.upcomingId
         st.transfers.download(client, peer, r.id, list)
         selection.clear()
-        message = if (list.size == 1) "Downloading ${list[0].name}" else "Downloading ${list.size} items"
     }
 
     fun upload(uris: List<Uri>) {
         val r = root ?: return
+        bannerFrom = st.transfers.upcomingId
         st.transfers.upload(client, peer, r.id, path, uris)
-        message = "Sending ${uris.size} file${if (uris.size == 1) "" else "s"} to ${peer.name}"
         refreshWhenDone()
     }
 
     fun uploadTree(tree: Uri) {
         val r = root ?: return
+        bannerFrom = st.transfers.upcomingId
         st.transfers.uploadTree(client, peer, r.id, path, tree) { refreshWhenDone() }
-        message = "Sending folder to ${peer.name}"
     }
 
     /** Sends the files that came from the Share menu into this folder. */

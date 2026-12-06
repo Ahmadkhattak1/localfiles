@@ -132,7 +132,11 @@ fun BrowserScreen(m: BrowserModel) {
                         title = {
                             Column {
                                 Text(m.peer.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(m.peer.platformLabel, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(m.peer.platformLabel, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Spacer(Modifier.width(8.dp))
+                                    EncryptedPill("Encrypted connection")
+                                }
                             }
                         },
                         navigationIcon = { IconButton({ Nav.pop() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back to devices") } },
@@ -173,6 +177,7 @@ fun BrowserScreen(m: BrowserModel) {
                     }
                 }
                 Breadcrumbs(m)
+                TransferBar(m.bannerItems(), onOpenTransfers = { Nav.push(Route.Home(1)) }, onClose = { m.bannerFrom = null })
                 if (m.loading) LinearProgressIndicator(Modifier.fillMaxWidth()) else HorizontalDivider()
             }
         },

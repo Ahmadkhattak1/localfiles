@@ -196,6 +196,8 @@ class AppState(val app: Application) {
 
     /** Peer id → we are signed in and its last check-in worked. */
     val connected = androidx.compose.runtime.mutableStateMapOf<String, Boolean>()
+    /** Peer id → why the last check-in failed. */
+    val connectErrors = androidx.compose.runtime.mutableStateMapOf<String, String>()
     /** Peer ids whose last /api/roots said clipboard: true. */
     private val clipboardPeers = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     /** Peer ids signed in to this phone's server in the last 45 s. */
@@ -210,22 +212,25 @@ class AppState(val app: Application) {
                 val c = clients[p.id]
                 if (c != null && (c.peer.host != p.host || c.peer.port != p.port)) synchronized(clients) { clients.remove(p.id) }
                 if (clients[p.id] == null && settings.peerKey(p.id) == null) { connected.remove(p.id); continue }
-                val ok = withContext(Dispatchers.IO) {
-                    runCatching {
+                val err: String? = withContext(Dispatchers.IO) {
+                    try {
                         val client = clients[p.id]?.takeIf { it.token != null }
-                            ?: (connect(p) as? SignIn.Ok)?.client ?: return@runCatching false
+                            ?: when (val r = connect(p)) { is SignIn.Ok -> r.client; is SignIn.Failed -> return@withContext r.message; SignIn.NeedPin -> return@withContext "PIN needed" }
                         val roots = try { client.roots() } catch (e: PeerException) {
                             if (e.status != 401) throw e
                             client.token = null
-                            ((connect(p) as? SignIn.Ok)?.client ?: return@runCatching false).roots()
+                            when (val r = connect(p)) { is SignIn.Ok -> r.client.roots(); is SignIn.Failed -> return@withContext r.message; SignIn.NeedPin -> return@withContext "PIN needed" }
                         }
                         if (roots.clipboard) clipboardPeers.add(p.id) else clipboardPeers.remove(p.id)
-                        true
-                    }.getOrDefault(false)
+                        null
+                    } catch (e: Exception) { e.message ?: "unreachable" }
                 }
+                val ok = err == null
+                if (ok) connectErrors.remove(p.id) else connectErrors[p.id] = err!!
                 if (ok) connected[p.id] = true else { connected.remove(p.id); clipboardPeers.remove(p.id) }
             }
             for (id in connected.keys.toList()) if (id !in discovery.peers) connected.remove(id)
+            for (id in connectErrors.keys.toList()) if (id !in discovery.peers) connectErrors.remove(id)
             kotlinx.coroutines.delay(15_000)
         }
     }

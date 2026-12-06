@@ -72,10 +72,11 @@ class UiFlowTest {
 
         ui.waitUntilAtLeastOneExists(hasText("Photos"), 10_000)
         ui.onNodeWithContentDescription("Download hello.txt").performClick()
-        ui.onNodeWithContentDescription("Back to devices").performClick()
-        ui.onNodeWithText("Transfers").performClick()
+        ui.waitUntilAtLeastOneExists(hasText("Downloaded hello.txt"), 20_000)
+        Screens.shot("08-transfer-bar")
+        ui.onNodeWithText("View in Transfers").performClick()
         ui.waitUntilAtLeastOneExists(hasText("Saved in Downloads › LocalFiles"), 20_000)
-        Screens.shot("08-transfers")
+        Screens.shot("08b-transfers")
 
         ui.onNodeWithText("This phone").performClick()
         ui.waitUntilAtLeastOneExists(hasText("Share this phone"), 10_000)

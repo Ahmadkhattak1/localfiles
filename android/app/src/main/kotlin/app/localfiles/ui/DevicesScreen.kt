@@ -84,7 +84,11 @@ fun DevicesScreen(modifier: Modifier) {
         modifier = modifier,
         topBar = {
             TopAppBar(
-                title = { Text("Devices") },
+                title = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Devices"); Spacer(Modifier.width(10.dp)); EncryptedPill()
+                    }
+                },
                 actions = {
                     IconButton({ st.discovery.refresh() }) { Icon(Icons.Outlined.Refresh, "Refresh") }
                     IconButton({ st.discovery.scan() }, enabled = !st.discovery.scanning) { Icon(Icons.Outlined.WifiFind, "Scan network") }
@@ -116,10 +120,24 @@ fun DevicesScreen(modifier: Modifier) {
                         "Not showing up? Tap Scan network, or add one by the address shown on it.")
             } else {
                 LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    val live = peers.filter { st.connected[it.id] == true || it.id in st.connectedHere }
+                    if (live.isNotEmpty()) item {
+                        Surface(shape = RoundedCornerShape(16.dp), color = GreenBg, modifier = Modifier.fillMaxWidth()) {
+                            Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Outlined.VerifiedUser, null, tint = Green)
+                                Spacer(Modifier.width(12.dp))
+                                Column {
+                                    Text("Connected now", style = MaterialTheme.typography.titleSmall, color = Green)
+                                    Text(live.joinToString(", ") { it.name }, style = MaterialTheme.typography.bodyMedium)
+                                }
+                            }
+                        }
+                    }
                     items(peers, key = { it.id }) { p ->
                         val status = listOfNotNull(
                             "Connected".takeIf { st.connected[p.id] == true },
                             "Connected to this phone".takeIf { p.id in st.connectedHere },
+                            st.connectErrors[p.id]?.takeIf { st.connected[p.id] != true && it != "PIN needed" }?.let { "Can't connect: $it" },
                         ).joinToString(" · ")
                         DeviceCard(p, trusted = st.settings.peerKey(p.id) != null, status = status, busy = connecting == p.id, onClick = { open(p) },
                             onForget = { st.forgetPeer(p); st.discovery.forget(p) })
@@ -179,7 +197,8 @@ private fun DeviceCard(p: PeerInfo, trusted: Boolean, status: String, busy: Bool
                         Icon(Icons.Outlined.VerifiedUser, "Trusted", Modifier.size(14.dp), tint = MaterialTheme.colorScheme.primary)
                     }
                 }
-                if (status.isNotEmpty()) Text(status, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                if (status.isNotEmpty()) Text(status, style = MaterialTheme.typography.labelMedium,
+                    color = if (status.contains("Can't connect")) MaterialTheme.colorScheme.error else Green)
             }
             if (busy) CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
             Box {

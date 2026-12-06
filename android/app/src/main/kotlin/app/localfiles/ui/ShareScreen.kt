@@ -3,6 +3,7 @@ package app.localfiles.ui
 import android.Manifest
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -19,7 +20,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Delete
-import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.LockOpen
@@ -63,10 +65,12 @@ import java.util.UUID
 fun ShareScreen(modifier: Modifier) {
     val st = LocalFilesApp.state
     val ctx = LocalContext.current
-    var tick by remember { mutableIntStateOf(0) } // re-reads settings after edits and permission changes
+    var tick by remember { mutableIntStateOf(0) } // re-reads settings after edits
     var hasAccess by remember { mutableStateOf(Storage.hasAllFiles(ctx)) }
     var editName by remember { mutableStateOf(false) }
     var editPin by remember { mutableStateOf(false) }
+    var showAddress by remember { mutableStateOf(false) }
+    var showActivity by remember { mutableStateOf(false) }
     val legacyPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { hasAccess = Storage.hasAllFiles(ctx) }
     val addFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         val path = uri?.let { Storage.treeToPath(it) } ?: return@rememberLauncherForActivityResult
@@ -76,56 +80,41 @@ fun ShareScreen(modifier: Modifier) {
             st.applyServerSettings(); tick++
         }
     }
-    // Pick up "All files access" when the user comes back from Settings.
+    // Pick up "All files access" when the user comes back from Settings, and refresh who's connected.
     LaunchedEffect(Unit) {
-        while (true) { hasAccess = Storage.hasAllFiles(ctx); delay(1000) }
+        while (true) { hasAccess = Storage.hasAllFiles(ctx); delay(1000); tick++ }
     }
     val server = st.server
     st.connectedVersion; st.trustedVersion; tick
 
     Column(modifier.fillMaxSize()) {
-        TopAppBar(title = { Text("This phone") })
-        Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        TopAppBar(title = {
+            Row(verticalAlignment = Alignment.CenterVertically) { Text("This phone"); Spacer(Modifier.width(10.dp)); EncryptedPill() }
+        })
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+
+            // Sharing on/off
             Card(shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(
                 containerColor = if (server != null) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh)) {
-                Column(Modifier.padding(20.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text("Share this phone", style = MaterialTheme.typography.titleLarge)
-                            Text(if (server != null) "Your other devices can see the folders below" else "Off. Turn on to reach this phone's files from your computer.",
-                                style = MaterialTheme.typography.bodyMedium)
-                        }
-                        Switch(server != null, { on -> if (on) st.startSharing() else st.stopSharing() })
-                    }
-                    st.serverError?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 8.dp)) }
-                    if (server != null) {
-                        Spacer(Modifier.height(16.dp))
-                        Text("PIN", style = MaterialTheme.typography.labelLarge)
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(st.settings.pin, fontSize = 40.sp, fontWeight = FontWeight.Bold, letterSpacing = 6.sp, fontFamily = FontFamily.Monospace)
-                            Spacer(Modifier.width(8.dp))
-                            IconButton({ editPin = true }) { Icon(Icons.Outlined.Edit, "Change PIN") }
-                        }
-                        Text("Address: " + st.discovery.localAddresses().joinToString(", ") { "$it:${server.port}" },
+                Row(Modifier.padding(20.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Share this phone", style = MaterialTheme.typography.titleLarge)
+                        Text(if (server != null) "On. Your devices can open the folders below." else "Off. Turn on to reach this phone's files from your other devices.",
                             style = MaterialTheme.typography.bodyMedium)
-                        Text("Encrypted. Fingerprint ${st.identity.fingerprint.take(16).chunked(4).joinToString(" ")}…",
-                            style = MaterialTheme.typography.bodySmall)
-                        val clients = server.connectedClients
-                        if (clients.isNotEmpty()) Text("Connected: " + clients.joinToString(", "), style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.padding(top = 4.dp))
                     }
+                    Switch(server != null, { on -> if (on) st.startSharing() else st.stopSharing() })
                 }
+                st.serverError?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 16.dp)) }
             }
 
             if (!hasAccess) {
                 Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)) {
                     Column(Modifier.padding(16.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Outlined.Warning, null)
-                            Spacer(Modifier.width(8.dp))
+                            Icon(Icons.Outlined.Warning, null); Spacer(Modifier.width(8.dp))
                             Text("Allow access to files", style = MaterialTheme.typography.titleMedium)
                         }
-                        Text("To share this phone's storage and sync folders, LocalFiles needs \"All files access\". It only uses it to serve the folders you choose, to your own devices.",
+                        Text("To share this phone's storage and sync folders, LocalFiles needs \"All files access\". It only serves the folders you choose, to your own devices.",
                             style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(vertical = 8.dp))
                         Button({
                             val i = Storage.allFilesIntent(ctx)
@@ -136,14 +125,40 @@ fun ShareScreen(modifier: Modifier) {
                 }
             }
 
-            Section("Device name") {
+            // This device: name and PIN
+            Column {
+                SectionHeader("This device")
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Name", Modifier.width(56.dp), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text(st.settings.deviceName, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+                    InfoButton("Name", "This is how the phone shows up on your other devices.")
                     TextButton({ editName = true }) { Text("Change") }
                 }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("PIN", Modifier.width(56.dp), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(st.settings.pin, Modifier.weight(1f), fontSize = 28.sp, fontWeight = FontWeight.Bold, letterSpacing = 4.sp, fontFamily = FontFamily.Monospace)
+                    InfoButton("PIN", "Another device needs this PIN to connect the first time. If it ticks \"Trust this device\", it won't need it again. Changing the PIN signs out everyone who isn't trusted.")
+                    TextButton({ editPin = true }) { Text("Change") }
+                }
+                if (server != null) {
+                    Row(Modifier.fillMaxWidth().clickable { showAddress = !showAddress }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("Address and certificate", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Icon(if (showAddress) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, null)
+                    }
+                    if (showAddress) {
+                        Text(st.discovery.localAddresses().joinToString("\n") { "$it:${server.port}" }, style = MaterialTheme.typography.bodyMedium)
+                        Text("Fingerprint " + st.identity.fingerprint.chunked(4).take(8).joinToString(" ") + "…",
+                            style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
+                        Text("Use the address with Add by address on a device that doesn't find this phone by itself.",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+                HorizontalDivider(Modifier.padding(top = 8.dp))
             }
 
-            Section("Shared folders") {
+            // Shared folders
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                SectionHeader("Shared folders", "Shared folders" to "Your devices can only see these folders. A locked folder is read-only: others can download from it but not add, change or delete anything.")
                 val roots = st.settings.roots ?: Storage.volumes(ctx).take(1)
                 for (r in roots) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -151,8 +166,7 @@ fun ShareScreen(modifier: Modifier) {
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
                             Text(r.name, style = MaterialTheme.typography.bodyLarge)
-                            Text(if (r.readOnly) "Read-only: others can download, not change" else "Others can download, send and delete",
-                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(if (r.readOnly) "Read-only" else "Read and write", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         IconButton({
                             st.settings.roots = roots.map { if (it.id == r.id) it.copy(readOnly = !it.readOnly) else it }
@@ -174,23 +188,36 @@ fun ShareScreen(modifier: Modifier) {
                         Text("Add ${vols.first().name}")
                     }
                 }
+                HorizontalDivider(Modifier.padding(top = 8.dp))
             }
 
-            Section("Clipboard") {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Let my devices read and set this phone's clipboard (while LocalFiles is open)",
-                        Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+            // Clipboard
+            Column {
+                SectionHeader("Clipboard", "Clipboard" to "When on, text you copy here is sent to your connected devices that also share their clipboard, and they can send text to this phone. Android only allows this while LocalFiles is open.") {
                     Switch(st.settings.clipboardShare, { st.settings.clipboardShare = it; st.applyServerSettings(); tick++ })
                 }
+                Text(if (st.settings.clipboardShare) "Shared with your connected devices" else "Off",
+                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                HorizontalDivider(Modifier.padding(top = 8.dp))
             }
 
-            Section("Trusted devices") {
+            // Connected now
+            if (server != null) Column {
+                SectionHeader("Connected now")
+                val clients = server.connectedClients
+                Text(if (clients.isEmpty()) "No one is using this phone's files right now." else clients.joinToString("\n"),
+                    style = MaterialTheme.typography.bodyMedium, color = if (clients.isEmpty()) MaterialTheme.colorScheme.onSurfaceVariant else Green)
+                HorizontalDivider(Modifier.padding(top = 8.dp))
+            }
+
+            // Trusted devices
+            Column {
+                SectionHeader("Trusted devices", "Trusted devices" to "These devices connect without the PIN. If you remove one, it's signed out at once and needs the PIN again.")
                 val trusted = server?.trusted ?: st.settings.trustedDevices
-                if (trusted.isEmpty()) Text("Devices you tick \"Trust this device\" on show up here. They connect without the PIN.",
-                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (trusted.isEmpty()) Text("None yet.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 for (d in trusted) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Outlined.VerifiedUser, null, tint = MaterialTheme.colorScheme.primary)
+                        Icon(Icons.Outlined.VerifiedUser, null, tint = Green)
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
                             Text(d.clientName, style = MaterialTheme.typography.bodyLarge)
@@ -203,10 +230,16 @@ fun ShareScreen(modifier: Modifier) {
                         }) { Text("Remove") }
                     }
                 }
+                HorizontalDivider(Modifier.padding(top = 8.dp))
             }
 
-            if (st.activityLog.isNotEmpty()) Section("Activity") {
-                for (line in st.activityLog.take(15)) Text(line, style = MaterialTheme.typography.bodySmall)
+            // Recent activity, collapsed
+            if (st.activityLog.isNotEmpty()) Column {
+                Row(Modifier.fillMaxWidth().clickable { showActivity = !showActivity }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Recent activity", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+                    Icon(if (showActivity) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, null)
+                }
+                if (showActivity) for (line in st.activityLog.take(20)) Text(line, style = MaterialTheme.typography.bodySmall)
             }
             Spacer(Modifier.height(24.dp))
         }
@@ -218,14 +251,5 @@ fun ShareScreen(modifier: Modifier) {
     if (editPin) TextInputDialog("Change PIN", "New PIN (4 or more characters)", "", "Save", { editPin = false }) {
         if (it.length >= 4) { st.settings.pin = it; st.applyServerSettings(); tick++ }
         editPin = false
-    }
-}
-
-@Composable
-private fun Section(title: String, content: @Composable () -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
-        content()
-        HorizontalDivider(Modifier.padding(top = 8.dp))
     }
 }
