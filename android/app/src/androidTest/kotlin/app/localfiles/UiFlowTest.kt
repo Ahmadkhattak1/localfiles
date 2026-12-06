@@ -5,6 +5,8 @@ import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isEnabled
+import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -28,6 +30,18 @@ class UiFlowTest {
     @get:Rule(order = 0) val perms: GrantPermissionRule = GrantPermissionRule.grant(Manifest.permission.POST_NOTIFICATIONS)
     @get:Rule(order = 1) val ui = createAndroidComposeRule<MainActivity>()
 
+    /** Types into the dialog's field once its focus has settled, and checks the button became enabled. */
+    private fun typeInto(text: String, button: String) {
+        Thread.sleep(600)
+        repeat(3) {
+            ui.onNode(hasSetTextAction()).performTextClearance()
+            ui.onNode(hasSetTextAction()).performTextInput(text)
+            ui.waitForIdle()
+            if (ui.onAllNodes(hasText(button) and isEnabled()).fetchSemanticsNodes().isNotEmpty()) return
+            Thread.sleep(500)
+        }
+    }
+
     @Test fun connectBrowseDownloadShare() {
         val host = Screens.arg("lfHost", "")
         if (host.isEmpty()) return
@@ -39,14 +53,15 @@ class UiFlowTest {
         Screens.shot("01-devices-empty")
 
         ui.onNodeWithContentDescription("Add by address").performClick()
-        ui.onNode(hasSetTextAction()).performTextInput("$host:$port")
+        ui.waitUntilAtLeastOneExists(hasText("Add a device"), 10_000)
+        typeInto("$host:$port", "Add")
         ui.onNodeWithText("Add").performClick()
         ui.waitUntilAtLeastOneExists(hasText("LocalFiles CLI"), 20_000)
         Screens.shot("02-devices")
 
         ui.onNodeWithText("LocalFiles CLI").performClick()
         ui.waitUntilAtLeastOneExists(hasText("Connect to LocalFiles CLI"), 10_000)
-        ui.onNode(hasSetTextAction()).performTextInput(pin)
+        typeInto(pin, "Connect")
         Screens.shot("03-pin")
         ui.onNodeWithText("Connect").performClick()
         ui.waitUntilAtLeastOneExists(hasText("hello.txt"), 20_000)
@@ -64,6 +79,7 @@ class UiFlowTest {
         ui.waitUntilAtLeastOneExists(hasText("hello.txt"), 10_000)
 
         ui.onNodeWithContentDescription("Search").performClick()
+        Thread.sleep(600) // let the field take focus first
         ui.onNode(hasSetTextAction()).performTextInput("report")
         ui.onNode(hasSetTextAction()).performImeAction()
         ui.waitUntilAtLeastOneExists(hasText("Report.pdf"), 15_000)
