@@ -153,7 +153,7 @@ jobs:
   # Every push to main refreshes an unpublished draft release with the latest builds, for testing on real
   # devices before anything is published.
   test-build:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/native')
     needs: [windows, apple]
     runs-on: ubuntu-latest
     steps:
