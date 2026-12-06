@@ -7,6 +7,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "LocalFiles.Core", "LocalFil
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "LocalFiles.Tests", "LocalFiles.Tests\LocalFiles.Tests.csproj", "{258ED826-5350-4CD9-BAEB-7CADAE85A240}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "LocalFiles.Cli", "LocalFiles.Cli\LocalFiles.Cli.csproj", "{8F1C5C17-3E1C-4553-9227-03DB41163627}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -24,5 +26,9 @@ Global
 		{258ED826-5350-4CD9-BAEB-7CADAE85A240}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{258ED826-5350-4CD9-BAEB-7CADAE85A240}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{258ED826-5350-4CD9-BAEB-7CADAE85A240}.Release|Any CPU.Build.0 = Release|Any CPU
+		{8F1C5C17-3E1C-4553-9227-03DB41163627}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{8F1C5C17-3E1C-4553-9227-03DB41163627}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{8F1C5C17-3E1C-4553-9227-03DB41163627}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{8F1C5C17-3E1C-4553-9227-03DB41163627}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 EndGlobal

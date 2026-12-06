@@ -70,7 +70,18 @@ jobs:
         id: v
         run: |
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then echo "version=${GITHUB_REF#refs/tags/v}" >> $GITHUB_OUTPUT; else echo "version=0.1.0" >> $GITHUB_OUTPUT; fi
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Start the Windows server implementation for interop tests
+        run: |
+          mkdir -p /tmp/interop && printf 'hello from windows\n' > /tmp/interop/hello.txt
+          dotnet build windows/LocalFiles.Cli -c Release
+          nohup dotnet windows/LocalFiles.Cli/bin/Release/net8.0/localfiles-server.dll /tmp/interop 4321 47999 Interop > /tmp/interop.log 2>&1 &
+          for i in $(seq 1 30); do curl -sf localhost:47999/api/info && break; sleep 1; done
       - name: Test
+        env:
+          TEST_RUNNER_LF_INTEROP_PORT: "47999"
         run: |
           cd apple
           xcodebuild test -project LocalFiles.xcodeproj -scheme LocalFiles-macOS -destination 'platform=macOS' \
