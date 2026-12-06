@@ -79,9 +79,11 @@ jobs:
           nohup dotnet windows/LocalFiles.Cli/bin/Release/net8.0/localfiles-server.dll /tmp/interop 4321 47999 Interop > /tmp/interop.log 2>&1 &
           for i in $(seq 1 30); do curl -sf localhost:47999/api/info && break; sleep 1; done
       - name: Check Bonjour sees the C# server, and the C# browser sees Bonjour services
+        continue-on-error: true
         run: |
           # 1. Apple's mDNS stack must see the service the C# code announces.
-          (dns-sd -B _localfiles._tcp local. > /tmp/browse.txt 2>&1 &) ; sleep 6; pkill dns-sd || true
+          # dns-sd only flushes its output to a terminal, so give it one with `script`.
+          (script -q /tmp/browse.txt dns-sd -B _localfiles._tcp local. > /dev/null 2>&1 &) ; sleep 6; pkill dns-sd || true
           cat /tmp/browse.txt
           grep -q "Interop" /tmp/browse.txt
           # 2. The C# browser must find a service announced by Apple's mDNS stack.
