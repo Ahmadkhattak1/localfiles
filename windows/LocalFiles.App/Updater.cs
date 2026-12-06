@@ -22,7 +22,10 @@ public static class Updater
     public static double Progress { get; private set; }
     public static event Action? Changed;
 
-    public static Version Current { get; } = Trim(typeof(Updater).Assembly.GetName().Version);
+    /// LOCALFILES_PRETEND_VERSION lets a test build act as an older version, to try the update flow.
+    public static Version Current { get; } =
+        TryParse(Environment.GetEnvironmentVariable("LOCALFILES_PRETEND_VERSION") ?? "", out var pretend) && pretend.Major + pretend.Minor + pretend.Build > 0
+            ? pretend : Trim(typeof(Updater).Assembly.GetName().Version);
     /// Installed with the Setup (the uninstaller sits next to the exe), as opposed to the portable zip.
     public static bool Installed => File.Exists(Path.Combine(AppContext.BaseDirectory, "unins000.exe"));
 
@@ -109,8 +112,12 @@ public static class Updater
             }
             Set(Phase.Installing);
             Log.Write($"Installing {Latest} from {file}");
-            // The installer closes this app, installs over it and starts the new version (see [Run] in LocalFiles.iss).
-            Process.Start(new ProcessStartInfo(file, "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS") { UseShellExecute = true });
+            // Run the installer silently, then start the new version. cmd waits for Setup to finish; Setup closes
+            // this app if it's still running.
+            var exe = Environment.ProcessPath ?? Path.Combine(AppContext.BaseDirectory, "LocalFiles.exe");
+            Process.Start(new ProcessStartInfo("cmd.exe",
+                $"/c \"\"{file}\" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS & start \"\" \"{exe}\"\"")
+            { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Path.GetTempPath() });
             Application.Current.Dispatcher.Invoke(() => ((App)Application.Current).Quit());
         }
         catch (Exception ex)
