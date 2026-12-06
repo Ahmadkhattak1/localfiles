@@ -159,7 +159,9 @@ jobs:
       - name: Build APKs
         run: |
           cd android
-          ./gradlew --no-daemon assembleRelease assembleDebug assembleDebugAndroidTest
+          # Debug first: it creates the debug key that release falls back to when no signing secret is set.
+          ./gradlew --no-daemon assembleDebug assembleDebugAndroidTest
+          ./gradlew --no-daemon assembleRelease
           mkdir -p ../out
           cp app/build/outputs/apk/release/app-release.apk ../out/LocalFiles-${{ steps.v.outputs.version }}-Android.apk
           ls -la ../out

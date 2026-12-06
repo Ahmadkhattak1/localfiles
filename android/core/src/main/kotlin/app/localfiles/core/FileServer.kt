@@ -367,7 +367,7 @@ class FileServer(
         val queue = ArrayDeque<File>().apply { add(start) }
         var truncated = false
         outer@ while (queue.isNotEmpty()) {
-            val items = queue.poll().listFiles() ?: continue
+            val items = queue.poll()?.listFiles() ?: continue
             for (f in items) {
                 if (f.name.contains(term, ignoreCase = true)) entry(r, f)?.let { results.add(it.toJson()) }
                 if (f.isDirectory && !f.name.startsWith(".") && f.name != "node_modules" && !isLink(f)) queue.add(f)
