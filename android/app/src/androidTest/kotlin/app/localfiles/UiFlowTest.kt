@@ -34,7 +34,7 @@ class UiFlowTest {
         val pin = Screens.arg("lfPin", "4321")
         Screens.shell("appops set app.localfiles MANAGE_EXTERNAL_STORAGE allow")
 
-        ui.onNodeWithText("Devices").assertExists()
+        ui.waitUntilAtLeastOneExists(hasText("Looking for devices…"), 10_000)
         Screens.shot("01-devices-empty")
 
         ui.onNodeWithContentDescription("Add by address").performClick()
@@ -74,7 +74,7 @@ class UiFlowTest {
         Screens.shot("08-transfers")
 
         ui.onNodeWithText("This phone").performClick()
-        ui.onNodeWithText("Share this phone").assertExists()
+        ui.waitUntilAtLeastOneExists(hasText("Share this phone"), 10_000)
         LocalFilesApp.state.let { st -> ui.runOnUiThread { st.startSharing() } }
         ui.waitUntilAtLeastOneExists(hasText("PIN"), 10_000)
         Screens.shot("09-this-phone-sharing")
