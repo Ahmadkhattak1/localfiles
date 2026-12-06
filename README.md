@@ -108,8 +108,8 @@ dotnet run --project LocalFiles.App
 There's also a headless server (`windows/LocalFiles.Cli`, runs on Windows, macOS and Linux):
 `dotnet run --project windows/LocalFiles.Cli -- <folder> <pin>`, and `-- --browse` lists the devices it can see.
 
-Releases are built by GitHub Actions (`.github/workflows/build.yml`). Pushing a tag like `v0.1.0`
-builds every platform and publishes a GitHub Release with the files above. CI also runs the Swift
+Releases are built by GitHub Actions (`.github/workflows/build.yml`). Every push to `main` builds every
+platform and publishes (or refreshes) the GitHub Release for the version in `VERSION`; bump it for a new release. CI also runs the Swift
 client against the C# server to check the two implementations agree.
 
 ## Layout
