@@ -61,6 +61,18 @@ public partial class MainWindow : Window
         IncomingCard.Visibility = incoming.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         IncomingText.Text = string.Join(", ", incoming.Select(c => $"{c.Name} ({c.Address})"));
         if (S.Peers.Count == 0 && incoming.Count > 0) NoDevices.Visibility = Visibility.Collapsed;
+        var lines = new List<string>();
+        foreach (var p in S.Peers)
+        {
+            bool to = S.IsConnectedTo(p.Id), from = S.IsConnectedFrom(p.Id);
+            if (to && from) lines.Add($"{p.Name}  ⇄  this PC");
+            else if (to) lines.Add($"This PC  →  {p.Name}");
+            else if (from) lines.Add($"{p.Name}  →  this PC");
+        }
+        lines.AddRange(incoming.Select(c => $"{c.Name}  →  this PC"));
+        if (lines.Count > 0 && S.Settings.ClipboardEnabled && S.ClipboardTargets > 0) lines.Add("Clipboard is shared: copy on one, paste on the other.");
+        ConnectedCard.Visibility = lines.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        ConnectedText.Text = string.Join("\n", lines);
         var targets = S.ClipboardTargets;
         ClipboardHint.Text = !S.Settings.ClipboardEnabled ? "Turn it on here and on your other devices."
             : targets > 0 ? $"Copies go to {targets} connected device{(targets == 1 ? "" : "s")} right away."

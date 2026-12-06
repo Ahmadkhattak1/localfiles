@@ -205,6 +205,20 @@ struct DevicesView: View {
                 #endif
             }
             let incomingOnly = model.connectedFrom.filter { c in !discovery.peers.contains { $0.id == c.clientId } }
+            let links = connectedLines(incomingOnly)
+            if !links.isEmpty {
+                Section {
+                    HStack(alignment: .top, spacing: 12) {
+                        Image(systemName: "link.circle.fill").font(.title).foregroundStyle(.green)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("Connected now").font(.headline)
+                            ForEach(links, id: \.self) { Text($0).font(.callout) }
+                        }
+                    }
+                    .padding(.vertical, 6)
+                }
+                .listRowBackground(Color.green.opacity(0.12))
+            }
             if !incomingOnly.isEmpty {
                 Section("Also connected to this device") {
                     ForEach(incomingOnly, id: \.self) { c in
@@ -271,6 +285,19 @@ struct DevicesView: View {
                 Task { await login(p, pin: pin, remember: remember) }
             }
         }
+    }
+
+    func connectedLines(_ incomingOnly: [FileServer.ActiveClient]) -> [String] {
+        var lines: [String] = []
+        for p in discovery.peers {
+            let to = model.connectedTo.contains(p.id), from = model.connectedFrom.contains { $0.clientId == p.id }
+            if to && from { lines.append("\(p.name)  ⇄  this \(LFProtocol.platform == "ios" ? "iPhone" : "Mac")") }
+            else if to { lines.append("This device  →  \(p.name)") }
+            else if from { lines.append("\(p.name)  →  this device") }
+        }
+        lines += incomingOnly.map { "\($0.name)  →  this device" }
+        if !lines.isEmpty && model.clipboardEnabled && model.clipboardTargets > 0 { lines.append("Clipboard is shared: copy on one, paste on the other.") }
+        return lines
     }
 
     func status(_ p: PeerInfo) -> String? {

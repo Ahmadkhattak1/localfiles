@@ -95,6 +95,15 @@
                 </StackPanel>
                 <ScrollViewer VerticalScrollBarVisibility="Auto">
                   <StackPanel>
+                    <Border x:Name="ConnectedCard" Style="{StaticResource CardBorder}" Background="#DCFCE7" BorderBrush="#86EFAC" Visibility="Collapsed">
+                        <DockPanel>
+                            <TextBlock DockPanel.Dock="Left" FontFamily="{StaticResource Icons}" Text="&#xE71B;" FontSize="22" Foreground="#16A34A" VerticalAlignment="Center" Margin="0,0,14,0"/>
+                            <StackPanel>
+                                <TextBlock Text="Connected now" FontWeight="SemiBold" FontSize="15" Foreground="#166534"/>
+                                <TextBlock x:Name="ConnectedText" TextWrapping="Wrap" Foreground="#166534"/>
+                            </StackPanel>
+                        </DockPanel>
+                    </Border>
                     <ItemsControl x:Name="PeerList">
                         <ItemsControl.ItemTemplate>
                             <DataTemplate>
