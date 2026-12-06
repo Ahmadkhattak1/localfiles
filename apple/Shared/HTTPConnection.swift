@@ -1,0 +1,251 @@
+import Foundation
+import Network
+
+/// A parsed HTTP request head.
+struct HTTPRequest {
+    var method: String
+    var path: String
+    var query: [String: String]
+    var headers: [String: String] // lowercased keys
+    var contentLength: Int64
+    var keepAlive: Bool
+    var remoteHost: String
+
+    func q(_ k: String) -> String { query[k] ?? "" }
+
+    static func parse(_ head: Data, remote: String) -> HTTPRequest? {
+        guard let text = String(data: head, encoding: .utf8) else { return nil }
+        let lines = text.components(separatedBy: "\r\n")
+        let parts = lines[0].split(separator: " ", omittingEmptySubsequences: true)
+        guard parts.count >= 3 else { return nil }
+        var headers: [String: String] = [:]
+        for line in lines.dropFirst() {
+            guard let i = line.firstIndex(of: ":") else { continue }
+            headers[line[..<i].trimmingCharacters(in: .whitespaces).lowercased()] =
+                line[line.index(after: i)...].trimmingCharacters(in: .whitespaces)
+        }
+        let target = String(parts[1])
+        let comps = URLComponents(string: "http://x" + target)
+        var query: [String: String] = [:]
+        for item in comps?.queryItems ?? [] { query[item.name] = item.value ?? "" }
+        let path = comps?.path ?? target
+        let len = Int64(headers["content-length"] ?? "") ?? 0
+        let keepAlive = headers["connection"]?.lowercased() != "close" && parts[2] != "HTTP/1.0"
+        return HTTPRequest(method: parts[0].uppercased(), path: path, query: query, headers: headers,
+                           contentLength: len, keepAlive: keepAlive, remoteHost: remote)
+    }
+}
+
+struct HTTPError: Error {
+    let status: Int
+    let message: String
+    init(_ status: Int, _ message: String) { self.status = status; self.message = message }
+}
+
+/// What a route handler wants to send back.
+enum HTTPResponse {
+    case json(Int, Any)
+    case file(URL, Int64, String)
+}
+
+/// One TCP connection speaking a small subset of HTTP/1.1 (Content-Length bodies, keep-alive).
+final class HTTPConnection {
+    private let conn: NWConnection
+    private let queue: DispatchQueue
+    private var buffer = Data()
+    private weak var server: FileServer?
+    private let remote: String
+    private var closed = false
+    var onClose: (() -> Void)?
+
+    init(_ conn: NWConnection, server: FileServer) {
+        self.conn = conn
+        self.server = server
+        self.queue = DispatchQueue(label: "localfiles.conn")
+        if case let .hostPort(host, _) = conn.endpoint {
+            var h = "\(host)"
+            if let pct = h.firstIndex(of: "%") { h = String(h[..<pct]) }
+            remote = h
+        } else {
+            remote = "?"
+        }
+    }
+
+    func start() {
+        conn.stateUpdateHandler = { [weak self] state in
+            switch state {
+            case .failed, .cancelled: self?.close()
+            default: break
+            }
+        }
+        conn.start(queue: queue)
+        readHead()
+    }
+
+    func close() {
+        guard !closed else { return }
+        closed = true
+        conn.cancel()
+        onClose?()
+    }
+
+    // MARK: reading
+
+    private func receiveMore(_ then: @escaping (Bool) -> Void) {
+        conn.receive(minimumIncompleteLength: 1, maximumLength: 256 * 1024) { [weak self] data, _, isComplete, error in
+            guard let self else { return }
+            if let data, !data.isEmpty { self.buffer.append(data) }
+            if error != nil || (isComplete && (data?.isEmpty ?? true)) { then(false) } else { then(true) }
+        }
+    }
+
+    private func readHead() {
+        if let r = buffer.range(of: Data("\r\n\r\n".utf8)) {
+            let head = buffer.subdata(in: buffer.startIndex..<r.lowerBound)
+            buffer = Data(buffer[r.upperBound...])
+            guard let req = HTTPRequest.parse(head, remote: remote) else { return close() }
+            if req.headers["transfer-encoding"]?.lowercased().contains("chunked") == true {
+                return send(.json(400, ["error": "Chunked request bodies are not supported"]), keepAlive: false)
+            }
+            handle(req)
+            return
+        }
+        if buffer.count > 32 * 1024 { return close() }
+        receiveMore { [weak self] ok in ok ? self?.readHead() : self?.close() }
+    }
+
+    /// Reads a whole (small) body into memory.
+    private func readBody(_ length: Int64, _ done: @escaping (Data?) -> Void) {
+        if Int64(buffer.count) >= length {
+            let n = Int(length)
+            let body = Data(buffer.prefix(n))
+            buffer = Data(buffer.dropFirst(n))
+            return done(body)
+        }
+        receiveMore { [weak self] ok in ok ? self?.readBody(length, done) : done(nil) }
+    }
+
+    /// Streams `length` body bytes into a file handle.
+    private func streamBody(_ length: Int64, into fh: FileHandle, _ done: @escaping (Bool) -> Void) {
+        var remaining = length
+        func pump() {
+            if !buffer.isEmpty && remaining > 0 {
+                let n = Int(min(Int64(buffer.count), remaining))
+                do { try fh.write(contentsOf: buffer.prefix(n)) } catch { return done(false) }
+                buffer = Data(buffer.dropFirst(n))
+                remaining -= Int64(n)
+            }
+            if remaining == 0 { return done(true) }
+            receiveMore { ok in ok ? pump() : done(false) }
+        }
+        pump()
+    }
+
+    // MARK: handling
+
+    private func handle(_ req: HTTPRequest) {
+        guard let server else { return close() }
+        if req.method == "PUT" && req.path == "/api/upload" {
+            return handleUpload(req, server: server)
+        }
+        guard req.contentLength <= 1_048_576 else {
+            return send(.json(400, ["error": "Body too large"]), keepAlive: false)
+        }
+        readBody(req.contentLength) { [weak self] body in
+            guard let self else { return }
+            guard let body else { return self.close() }
+            let res: HTTPResponse
+            do { res = try server.route(req, body: body) } catch let e as HTTPError {
+                res = .json(e.status, ["error": e.message])
+            } catch {
+                res = .json(500, ["error": error.localizedDescription])
+            }
+            self.send(res, keepAlive: req.keepAlive)
+        }
+    }
+
+    private func handleUpload(_ req: HTTPRequest, server: FileServer) {
+        let target: FileServer.UploadTarget
+        do { target = try server.beginUpload(req) } catch let e as HTTPError {
+            // We can't accept the body; answer and close so the stream doesn't desync.
+            return send(.json(e.status, ["error": e.message]), keepAlive: false)
+        } catch {
+            return send(.json(500, ["error": error.localizedDescription]), keepAlive: false)
+        }
+        FileManager.default.createFile(atPath: target.part.path, contents: nil)
+        guard let fh = try? FileHandle(forWritingTo: target.part) else {
+            return send(.json(500, ["error": "Could not write the file"]), keepAlive: false)
+        }
+        streamBody(req.contentLength, into: fh) { [weak self] ok in
+            try? fh.close()
+            guard let self else { return }
+            guard ok else {
+                try? FileManager.default.removeItem(at: target.part)
+                return self.close()
+            }
+            let res = server.finishUpload(target)
+            self.send(res, keepAlive: req.keepAlive)
+        }
+    }
+
+    // MARK: writing
+
+    private static func reason(_ s: Int) -> String {
+        switch s {
+        case 200: return "OK"
+        case 400: return "Bad Request"
+        case 401: return "Unauthorized"
+        case 403: return "Forbidden"
+        case 404: return "Not Found"
+        case 409: return "Conflict"
+        case 429: return "Too Many Requests"
+        default: return "Internal Server Error"
+        }
+    }
+
+    private func head(_ status: Int, type: String, length: Int64, extra: [String: String] = [:], keepAlive: Bool) -> Data {
+        var s = "HTTP/1.1 \(status) \(Self.reason(status))\r\nContent-Type: \(type)\r\nContent-Length: \(length)\r\nCache-Control: no-store\r\n"
+        s += keepAlive ? "Connection: keep-alive\r\n" : "Connection: close\r\n"
+        for (k, v) in extra { s += "\(k): \(v)\r\n" }
+        s += "\r\n"
+        return Data(s.utf8)
+    }
+
+    private func send(_ res: HTTPResponse, keepAlive: Bool) {
+        switch res {
+        case let .json(status, obj):
+            let body = (try? JSONSerialization.data(withJSONObject: obj)) ?? Data("{}".utf8)
+            var data = head(status, type: "application/json; charset=utf-8", length: Int64(body.count), keepAlive: keepAlive)
+            data.append(body)
+            conn.send(content: data, completion: .contentProcessed { [weak self] err in
+                guard let self else { return }
+                if err != nil || !keepAlive { self.close() } else { self.readHead() }
+            })
+        case let .file(url, size, name):
+            guard let fh = try? FileHandle(forReadingFrom: url) else {
+                return send(.json(404, ["error": "Not found"]), keepAlive: keepAlive)
+            }
+            let encoded = name.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "file"
+            let h = head(200, type: "application/octet-stream", length: size,
+                         extra: ["Content-Disposition": "attachment; filename*=UTF-8''\(encoded)"], keepAlive: keepAlive)
+            conn.send(content: h, completion: .contentProcessed { _ in })
+            var sent: Int64 = 0
+            func next() {
+                let chunk: Data
+                do { chunk = try fh.read(upToCount: 256 * 1024) ?? Data() } catch { try? fh.close(); return self.close() }
+                if chunk.isEmpty {
+                    try? fh.close()
+                    if sent != size || !keepAlive { return self.close() }
+                    return self.readHead()
+                }
+                sent += Int64(chunk.count)
+                conn.send(content: chunk, completion: .contentProcessed { [weak self] err in
+                    guard let self else { try? fh.close(); return }
+                    if err != nil { try? fh.close(); return self.close() }
+                    next()
+                })
+            }
+            next()
+        }
+    }
+}
