@@ -56,6 +56,12 @@ targets:
             NSPortName: LocalFiles
             NSSendFileTypes: [public.item]
             NSRequiredContext: {}
+          - NSMenuItem:
+              default: Sync with LocalFiles
+            NSMessage: syncFolder
+            NSPortName: LocalFiles
+            NSSendFileTypes: [public.folder]
+            NSRequiredContext: {}
     # Not sandboxed: LocalFiles shares real folders the user picks (e.g. the home folder).
     entitlements:
       path: macOS/LocalFiles.entitlements

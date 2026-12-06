@@ -22,8 +22,12 @@ enum Clip {
         }
     }
 
+    /// The last text another device put on this clipboard (main thread only), so it isn't sent straight back.
+    nonisolated(unsafe) static var lastFromRemote: String?
+
     static func write(_ text: String) -> Bool {
         onMain {
+            lastFromRemote = text
             #if os(macOS)
             NSPasteboard.general.clearContents()
             return NSPasteboard.general.setString(text, forType: .string)

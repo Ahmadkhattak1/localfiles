@@ -17,7 +17,8 @@ struct SharedRoot: Hashable {
 
 /// Serves this device's shared folders to other LocalFiles devices over TLS (docs/PROTOCOL.md).
 final class FileServer {
-    private struct Session { let clientName: String; let address: String; let clientId: String; let viaDevice: Bool }
+    private struct Session { let clientName: String; let address: String; let clientId: String; let viaDevice: Bool; var lastSeen = Date() }
+    struct ActiveClient: Hashable { let clientId: String; let name: String; let address: String }
 
     final class UploadSession {
         let id: String, rootId: String, dir: URL, name: String, temp: URL, size: Int64
@@ -98,9 +99,21 @@ final class FileServer {
         get { locked { _trusted } }
         set { locked { _trusted = newValue } }
     }
-    var connectedClients: [String] {
-        locked { Array(Set(sessions.values.map { "\($0.clientName) (\($0.address))" })).sorted() }
+    /// Devices that made a signed-in request recently (connected apps check in every ~15 s).
+    func activeClients(within: TimeInterval = 45) -> [ActiveClient] {
+        let since = Date().addingTimeInterval(-within)
+        return locked {
+            var seen = Set<String>()
+            var out: [ActiveClient] = []
+            for s in sessions.values.sorted(by: { $0.lastSeen > $1.lastSeen }) where s.lastSeen >= since {
+                let key = s.clientId.isEmpty ? s.clientName + "@" + s.address : s.clientId
+                if seen.insert(key).inserted { out.append(ActiveClient(clientId: s.clientId, name: s.clientName, address: s.address)) }
+            }
+            return out
+        }
     }
+
+    var connectedClients: [String] { activeClients().map { "\($0.name) (\($0.address))" } }
 
     func removeTrusted(_ clientId: String) {
         locked {
@@ -369,7 +382,10 @@ final class FileServer {
     private func authorize(_ req: HTTPRequest) throws -> Session {
         var token: String?
         if let a = req.headers["authorization"], a.hasPrefix("Bearer ") { token = String(a.dropFirst(7)) } else { token = req.query["t"] }
-        guard let token, let s = locked({ sessions[token] }) else { throw HTTPError(401, "PIN required") }
+        guard let token, let s = locked({ () -> Session? in
+            sessions[token]?.lastSeen = Date()
+            return sessions[token]
+        }) else { throw HTTPError(401, "PIN required") }
         return s
     }
 
@@ -643,7 +659,6 @@ final class FileServer {
         guard clipboardWrite?(text) == true else {
             throw HTTPError(409, LFProtocol.platform == "ios" ? "Open LocalFiles on the iPhone to use its clipboard" : "The clipboard can't be changed right now")
         }
-        log("\(s.clientName) sent you their clipboard")
         return .json(200, ["ok": true])
     }
 

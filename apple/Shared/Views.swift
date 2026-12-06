@@ -14,6 +14,14 @@ import PhotosUI
 /// Finder › right-click › Services (or Quick Actions) › "Send with LocalFiles".
 final class ServicesProvider: NSObject {
     static var deliver: (([URL]) -> Void)?
+    static var deliverSync: ((URL) -> Void)?
+
+    @objc func syncFolder(_ pboard: NSPasteboard, userData: String?, error: AutoreleasingUnsafeMutablePointer<NSString?>) {
+        let urls = (pboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]) ?? []
+        guard let folder = urls.first(where: { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }) else { return }
+        NSApp.activate(ignoringOtherApps: true)
+        Self.deliverSync?(folder)
+    }
 
     @objc func sendFiles(_ pboard: NSPasteboard, userData: String?, error: AutoreleasingUnsafeMutablePointer<NSString?>) {
         let urls = (pboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]) ?? []
@@ -52,6 +60,7 @@ struct LocalFilesApp: App {
                     model.start()
                     #if os(macOS)
                     ServicesProvider.deliver = { urls in Task { @MainActor in model.pendingSend = urls } }
+                    ServicesProvider.deliverSync = { url in Task { @MainActor in model.pendingSyncFolder = url } }
                     #endif
                 }
                 .onChange(of: phase) { p in if p == .active { model.resume() } }
@@ -62,6 +71,11 @@ struct LocalFilesApp: App {
                 }
                 .sheet(isPresented: Binding(get: { !model.pendingSend.isEmpty }, set: { if !$0 { model.pendingSend = [] } })) {
                     SendPicker(urls: model.pendingSend).environmentObject(model).environmentObject(model.discovery)
+                }
+                .sheet(isPresented: Binding(get: { model.pendingSyncFolder != nil }, set: { if !$0 { model.pendingSyncFolder = nil } })) {
+                    if let f = model.pendingSyncFolder {
+                        SendPicker(urls: [f], syncMode: true).environmentObject(model).environmentObject(model.discovery)
+                    }
                 }
         }
         #if os(macOS)
@@ -147,6 +161,16 @@ struct RootView: View {
 
 // MARK: - Devices
 
+/// A small green dot before the text.
+struct StatusLabelStyle: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 4) {
+            configuration.icon.font(.system(size: 6)).foregroundStyle(.green)
+            configuration.title
+        }
+    }
+}
+
 struct DevicesView: View {
     @EnvironmentObject var model: AppModel
     @EnvironmentObject var discovery: Discovery
@@ -180,13 +204,27 @@ struct DevicesView: View {
                 .listRowBackground(Color.clear)
                 #endif
             }
+            let incomingOnly = model.connectedFrom.filter { c in !discovery.peers.contains { $0.id == c.clientId } }
+            if !incomingOnly.isEmpty {
+                Section("Also connected to this device") {
+                    ForEach(incomingOnly, id: \.self) { c in
+                        Label("\(c.name) · \(c.address)", systemImage: "circle.fill").labelStyle(StatusLabelStyle()).foregroundStyle(.primary)
+                    }
+                }
+            }
             ForEach(discovery.peers) { p in
                 Button { Task { await connect(p) } } label: {
                     HStack(spacing: 14) {
                         Image(systemName: p.symbol).font(.title2).frame(width: 40, height: 40)
                             .background(Circle().fill(Color.accentColor.opacity(0.15)))
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(p.name).font(.headline)
+                            HStack(spacing: 8) {
+                                Text(p.name).font(.headline)
+                                if let st = status(p) {
+                                    Label(st, systemImage: "circle.fill").font(.caption.weight(.semibold)).foregroundStyle(.green)
+                                        .labelStyle(StatusLabelStyle())
+                                }
+                            }
                             Text("\(p.platformLabel) · \(p.address)\(model.savedPeers[p.id] != nil ? " · trusted" : "")").font(.caption).foregroundStyle(.secondary)
                         }
                         Spacer()
@@ -232,6 +270,17 @@ struct DevicesView: View {
                 pinFor = nil
                 Task { await login(p, pin: pin, remember: remember) }
             }
+        }
+    }
+
+    func status(_ p: PeerInfo) -> String? {
+        let to = model.connectedTo.contains(p.id)
+        let from = model.connectedFrom.contains { $0.clientId == p.id }
+        switch (to, from) {
+        case (true, true): return "Connected both ways"
+        case (true, false): return "Connected"
+        case (false, true): return "Connected to this device"
+        default: return nil
         }
     }
 
@@ -338,6 +387,18 @@ struct ShareView: View {
     #endif
     @State private var note: String?
 
+    var clipboardHint: String {
+        guard model.clipboardEnabled else { return "Text you copy appears on your connected devices instantly, and theirs here. Turn it on on both devices." }
+        let n = model.clipboardTargets
+        #if os(iOS)
+        let ios = " On iPhone, copied text arrives here automatically; use the clipboard button while browsing to send yours."
+        #else
+        let ios = ""
+        #endif
+        if n > 0 { return "Copies go to \(n) connected device\(n == 1 ? "" : "s") right away." + ios }
+        return "Waiting for a connected device with clipboard sharing on. Open your other device once and turn on \"Trust this device\" so it stays connected." + ios
+    }
+
     var body: some View {
         Form {
             Section {
@@ -375,7 +436,7 @@ struct ShareView: View {
                 Toggle(isOn: Binding(get: { model.clipboardEnabled }, set: model.setClipboardEnabled)) {
                     VStack(alignment: .leading) {
                         Text("Share clipboard")
-                        Text("Devices signed in here can read and set this device's copied text.").font(.caption).foregroundStyle(.secondary)
+                        Text(clipboardHint).font(.caption).foregroundStyle(.secondary)
                     }
                 }
             }
@@ -434,8 +495,8 @@ struct ShareView: View {
             } footer: {
                 Text("These devices entered the PIN once and chose to be remembered. Remove one to make it ask for the PIN again.")
             }
-            Section("Connected devices") {
-                if model.connectedClients.isEmpty { Text("None yet").foregroundStyle(.secondary) }
+            Section("Connected to this device now") {
+                if model.connectedClients.isEmpty { Text("Nobody right now").foregroundStyle(.secondary) }
                 ForEach(model.connectedClients, id: \.self) { Text($0) }
             }
             if !model.activity.isEmpty {
@@ -583,6 +644,7 @@ struct SendPicker: View {
     @EnvironmentObject var model: AppModel
     @EnvironmentObject var discovery: Discovery
     let urls: [URL]
+    var syncMode = false
     @State private var pinFor: PeerInfo?
     @State private var pinError: String?
     @State private var busy: String?
@@ -591,7 +653,12 @@ struct SendPicker: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(urls.count == 1 ? "Send \"\(urls[0].lastPathComponent)\" to:" : "Send \(urls.count) items to:").font(.headline)
+            Text(syncMode ? "Keep \"\(urls[0].lastPathComponent)\" in sync with:"
+                 : urls.count == 1 ? "Send \"\(urls[0].lastPathComponent)\" to:" : "Send \(urls.count) items to:").font(.headline)
+            if syncMode {
+                Text("A \"\(AppModel.syncFolderName)/\(urls[0].lastPathComponent)\" folder is created on that device and kept in step with this one.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             if discovery.peers.isEmpty {
                 Text("Looking for devices… Turn on sharing on the other device.").foregroundStyle(.secondary)
             }
@@ -608,7 +675,7 @@ struct SendPicker: View {
                 .disabled(busy != nil)
             }
             if let message { Text(message).font(.callout).foregroundStyle(.red) }
-            HStack { Spacer(); Button("Cancel") { model.pendingSend = []; dismiss() } }
+            HStack { Spacer(); Button("Cancel") { model.pendingSend = []; model.pendingSyncFolder = nil; dismiss() } }
         }
         .padding(24)
         .frame(minWidth: 340)
@@ -635,6 +702,15 @@ struct SendPicker: View {
     }
 
     func finish(_ c: PeerClient) async {
+        if syncMode {
+            let folder = urls[0]
+            do {
+                try await model.quickSync(folder, with: c)
+                model.pendingSyncFolder = nil
+                dismiss()
+            } catch { message = error.localizedDescription }
+            return
+        }
         let list = urls
         model.pendingSend = []
         dismiss()

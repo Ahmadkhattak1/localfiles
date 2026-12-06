@@ -1,6 +1,9 @@
 import Foundation
 import Security
 import SwiftUI
+#if os(macOS)
+import AppKit
+#endif
 #if os(iOS)
 import UIKit
 #endif
@@ -179,6 +182,20 @@ final class AppModel: ObservableObject {
     @Published var connectedClients: [String] = []
     @Published var transfers: [Transfer] = []
     @Published var addresses: [String] = []
+    /// Devices this one is signed in to right now (checked every 15 s).
+    @Published var connectedTo: Set<String> = []
+    /// Devices signed in to this one right now.
+    @Published var connectedFrom: [FileServer.ActiveClient] = []
+    /// A folder handed over by Finder's Services › Sync with LocalFiles, waiting for a device to be picked.
+    @Published var pendingSyncFolder: URL?
+    private var peerClipboard: [String: Bool] = [:]
+    private var linkTimer: Timer?
+    private var linking = false
+    #if os(macOS)
+    private var clipTimer: Timer?
+    private var clipChangeCount = NSPasteboard.general.changeCount
+    private var lastClip: String?
+    #endif
 
     init() {
         discovery = Discovery(selfId: Settings.deviceId)
@@ -196,6 +213,92 @@ final class AppModel: ObservableObject {
             Task { @MainActor in await self?.syncAll() }
         }
         Task { try? await Task.sleep(nanoseconds: 8_000_000_000); await syncAll() }
+        linkTimer?.invalidate()
+        linkTimer = Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { [weak self] _ in
+            Task { @MainActor in await self?.maintainLinks() }
+        }
+        Task { try? await Task.sleep(nanoseconds: 2_000_000_000); await maintainLinks() }
+        #if os(macOS)
+        clipTimer?.invalidate()
+        clipTimer = Timer.scheduledTimer(withTimeInterval: 0.3, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.checkClipboard() }
+        }
+        #endif
+    }
+
+    // MARK: connections and clipboard
+    // The app stays signed in to every trusted device on the network. That keeps "Connected"
+    // honest (a check-in every 15 s) and lets copied text go across instantly.
+
+    func maintainLinks() async {
+        guard !linking else { return }
+        linking = true
+        defer {
+            linking = false
+            connectedTo = Set(clients.keys)
+            connectedFrom = server?.activeClients() ?? []
+            connectedClients = server?.connectedClients ?? []
+        }
+        let peers = discovery.peers
+        // Drop sessions to devices that left the network.
+        for id in clients.keys where !peers.contains(where: { $0.id == id }) { clients[id] = nil; peerClipboard[id] = nil }
+        for p in peers {
+            var c = clients[p.id]
+            if let existing = c, existing.peer.host != p.host || existing.peer.port != p.port { clients[p.id] = nil; c = nil }
+            if c == nil {
+                guard savedPeers[p.id] != nil else { continue }
+                c = try? await connectSilently(p)
+            }
+            guard let c else { continue }
+            do {
+                let (_, clip) = try await c.roots() // also the check-in
+                peerClipboard[p.id] = clip
+            } catch {
+                clients[p.id] = nil
+                peerClipboard[p.id] = nil
+            }
+        }
+    }
+
+    var clipboardTargets: Int { clients.keys.filter { peerClipboard[$0] == true }.count }
+
+    #if os(macOS)
+    private func checkClipboard() {
+        let pb = NSPasteboard.general
+        guard pb.changeCount != clipChangeCount else { return }
+        clipChangeCount = pb.changeCount
+        guard clipboardEnabled, let text = pb.string(forType: .string), !text.isEmpty else { return }
+        guard text != lastClip, text != Clip.lastFromRemote, text.utf8.count <= 1 << 20 else { lastClip = text; return }
+        lastClip = text
+        for (id, c) in clients where peerClipboard[id] == true {
+            Task { try? await c.setClipboard(text) }
+        }
+    }
+    #endif
+
+    // MARK: quick sync (Finder › Services › Sync with LocalFiles)
+
+    static let syncFolderName = "LocalFiles Sync"
+
+    /// Creates "LocalFiles Sync/<folder>" on the device and keeps it in step with the local folder.
+    func quickSync(_ local: URL, with c: PeerClient) async throws {
+        let path = local.standardizedFileURL.path
+        if syncPairs.contains(where: { $0.localPath == path }) { throw PeerError(status: 0, message: "That folder is already being synced.") }
+        guard savedPeers[c.peer.id] != nil else {
+            throw PeerError(status: 0, message: "To sync, \(c.peer.name) has to trust this device. Try again and turn on \"Trust this device\" when it asks for the PIN.")
+        }
+        let (roots, _) = try await c.roots()
+        guard let root = roots.first(where: { !$0.readOnly }) else {
+            throw PeerError(status: 0, message: "\(c.peer.name) has no shared folder that accepts changes (they're all read-only).")
+        }
+        do { _ = try await c.mkdir(root: root.id, path: "", name: Self.syncFolderName) } catch let e as PeerError where e.status == 409 {}
+        let name = local.lastPathComponent.isEmpty ? "Folder" : local.lastPathComponent
+        var remote: String
+        do { remote = try await c.mkdir(root: root.id, path: Self.syncFolderName, name: name) } catch let e as PeerError where e.status == 409 {
+            remote = "\(Self.syncFolderName)/\(name)"
+        }
+        remote = remote.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        addSyncPair(SyncPair(localPath: path, peerId: c.peer.id, peerName: c.peer.name, root: root.id, rootName: root.name, remotePath: remote))
     }
 
     /// iOS stops listeners in the background; call when the app becomes active again.
