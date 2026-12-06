@@ -149,3 +149,24 @@ jobs:
           make_latest: true
           body_path: docs/RELEASE_NOTES.md
           files: dist/*
+
+  # Every push to main refreshes an unpublished draft release with the latest builds, for testing on real
+  # devices before anything is published.
+  test-build:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [windows, apple]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Replace the draft test release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for id in $(gh api repos/${{ github.repository }}/releases --jq '.[] | select(.draft and .name == "Test build") | .id'); do
+            gh api -X DELETE repos/${{ github.repository }}/releases/$id
+          done
+          gh release create test-build dist/* --repo ${{ github.repository }} --draft --title "Test build" \
+            --notes "Unpublished test build of ${{ github.sha }}. Not for release." --target ${{ github.sha }}
