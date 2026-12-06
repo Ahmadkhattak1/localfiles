@@ -25,6 +25,16 @@
                     <Button x:Name="SendFilesButton" Content="Send files…" Click="SendFiles_Click"/>
                     <Button x:Name="SendFolderButton" Content="Send folder…" Click="SendFolder_Click"/>
                     <Button x:Name="NewFolderButton" Content="New folder" Click="NewFolder_Click"/>
+                    <Button x:Name="SyncButton" Content="Sync this folder…" Click="SyncFolder_Click" ToolTip="Keep a folder on this PC the same as this one"/>
+                    <Button x:Name="ClipboardButton" Click="Clipboard_Click" ToolTip="Clipboard sharing">
+                        <TextBlock FontFamily="{StaticResource Icons}" Text="&#xE77F;"/>
+                        <Button.ContextMenu>
+                            <ContextMenu>
+                                <MenuItem x:Name="GetClipItem" Header="Copy their clipboard to this PC" Click="GetClipboard_Click"/>
+                                <MenuItem x:Name="SendClipItem" Header="Send this PC's clipboard to them" Click="SendClipboard_Click"/>
+                            </ContextMenu>
+                        </Button.ContextMenu>
+                    </Button>
                     <CheckBox x:Name="HiddenBox" Content="Hidden files" VerticalAlignment="Center" Checked="Hidden_Changed" Unchecked="Hidden_Changed"/>
                 </StackPanel>
                 <Grid Margin="0,0,8,0">
@@ -55,8 +65,14 @@
             </DockPanel>
         </Border>
 
-        <!-- Files -->
-        <ListView x:Name="Files" Grid.Row="2" BorderThickness="0" SelectionMode="Extended"
+        <!-- Files and preview -->
+        <Grid Grid.Row="2">
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="*"/>
+            <ColumnDefinition Width="Auto"/>
+            <ColumnDefinition x:Name="PreviewColumn" Width="300"/>
+        </Grid.ColumnDefinitions>
+        <ListView x:Name="Files" BorderThickness="0" SelectionMode="Extended"
                   MouseDoubleClick="Files_DoubleClick" KeyDown="Files_KeyDown" SelectionChanged="Files_SelectionChanged">
             <ListView.View>
                 <GridView>
@@ -77,11 +93,36 @@
             </ListView.View>
             <ListView.ContextMenu>
                 <ContextMenu>
+                    <MenuItem Header="Open" Click="OpenFile_Click"/>
                     <MenuItem Header="Download" Click="Download_Click"/>
                     <MenuItem Header="Show in folder" Click="ShowInFolder_Click"/>
+                    <Separator/>
+                    <MenuItem x:Name="DeleteItem" Header="Delete" Click="Delete_Click"/>
                 </ContextMenu>
             </ListView.ContextMenu>
         </ListView>
+        <GridSplitter Grid.Column="1" Width="5" HorizontalAlignment="Stretch" Background="{StaticResource Line}"/>
+        <Border Grid.Column="2" Background="{StaticResource Page}">
+            <Grid Margin="14">
+                <TextBlock x:Name="PreviewHint" Text="Select a file to preview it" Foreground="{StaticResource Muted}" HorizontalAlignment="Center" VerticalAlignment="Center" TextWrapping="Wrap" TextAlignment="Center"/>
+                <DockPanel x:Name="PreviewPanel" Visibility="Collapsed">
+                    <StackPanel DockPanel.Dock="Bottom" Margin="0,10,0,0">
+                        <TextBlock x:Name="PreviewName" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                        <TextBlock x:Name="PreviewInfo" Style="{StaticResource Sub}" TextWrapping="Wrap" Margin="0,2,0,8"/>
+                        <StackPanel Orientation="Horizontal">
+                            <Button x:Name="PreviewOpen" Content="Open" Style="{StaticResource Primary}" Click="OpenFile_Click"/>
+                            <Button Content="Download" Click="Download_Click" Margin="0"/>
+                        </StackPanel>
+                    </StackPanel>
+                    <Grid>
+                        <Image x:Name="PreviewImage" Stretch="Uniform" StretchDirection="DownOnly" RenderOptions.BitmapScalingMode="HighQuality"/>
+                        <TextBlock x:Name="PreviewGlyph" FontFamily="{StaticResource Icons}" FontSize="72" Foreground="{StaticResource Muted}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        <ProgressBar x:Name="PreviewBusy" IsIndeterminate="True" Height="3" VerticalAlignment="Bottom" Visibility="Collapsed"/>
+                    </Grid>
+                </DockPanel>
+            </Grid>
+        </Border>
+        </Grid>
         <TextBlock x:Name="EmptyText" Grid.Row="2" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{StaticResource Muted}" TextWrapping="Wrap" MaxWidth="460" TextAlignment="Center"/>
         <ProgressBar x:Name="Busy" Grid.Row="2" IsIndeterminate="True" Height="3" VerticalAlignment="Top" Visibility="Collapsed"/>
         <Border x:Name="DropOverlay" Grid.Row="0" Grid.RowSpan="4" Background="#332563EB" BorderBrush="{StaticResource Accent}" BorderThickness="3" Visibility="Collapsed" IsHitTestVisible="False">

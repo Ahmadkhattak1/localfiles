@@ -1,6 +1,7 @@
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using LocalFiles.Core;
 
 namespace LocalFiles.App;
 
@@ -8,13 +9,14 @@ namespace LocalFiles.App;
 public sealed class PinDialog : Window
 {
     readonly PasswordBox _pin = new() { FontSize = 18, Margin = new Thickness(0, 10, 0, 4) };
-    readonly CheckBox _remember = new() { Content = "Remember on this PC", IsChecked = true, Margin = new Thickness(0, 8, 0, 0) };
+    readonly CheckBox _remember = new() { IsChecked = true, Margin = new Thickness(0, 8, 0, 0) };
     public string Pin => _pin.Password.Trim();
     public bool Remember => _remember.IsChecked == true;
 
     public PinDialog(string peerName, string? error)
     {
         Title = $"Connect to {peerName}";
+        _remember.Content = new TextBlock { Text = $"Trust this PC: {peerName} won't ask for the PIN again", TextWrapping = TextWrapping.Wrap };
         Width = 380; SizeToContent = SizeToContent.Height; ResizeMode = ResizeMode.NoResize;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         var panel = new StackPanel { Margin = new Thickness(20) };
@@ -62,5 +64,28 @@ public sealed class InputDialog : Window
     {
         var d = new InputDialog(title, prompt, initial) { Owner = owner };
         return d.ShowDialog() == true ? d._box.Text.Trim() : null;
+    }
+}
+
+/// Picks one device from a list.
+public sealed class DevicePicker : Window
+{
+    readonly ListBox _list = new() { MinHeight = 140, MaxHeight = 320, Margin = new Thickness(0, 10, 0, 0), DisplayMemberPath = "Name" };
+    public PeerInfo? Selected => _list.SelectedItem as PeerInfo;
+
+    public DevicePicker(string prompt, IEnumerable<PeerInfo> peers)
+    {
+        Title = "LocalFiles";
+        Width = 420; SizeToContent = SizeToContent.Height; ResizeMode = ResizeMode.NoResize;
+        WindowStartupLocation = WindowStartupLocation.CenterScreen;
+        Topmost = true;
+        var panel = new StackPanel { Margin = new Thickness(20) };
+        panel.Children.Add(new TextBlock { Text = prompt, TextWrapping = TextWrapping.Wrap });
+        _list.ItemsSource = peers.ToList();
+        _list.SelectedIndex = 0;
+        _list.MouseDoubleClick += (_, _) => { if (Selected != null) DialogResult = true; };
+        panel.Children.Add(_list);
+        panel.Children.Add(PinDialog.Buttons(this, "Send"));
+        Content = panel;
     }
 }

@@ -29,7 +29,9 @@ public partial class BrowserWindow : Window
     static AppState S => App.State;
     readonly PeerClient _c;
     List<RemoteRoot> _roots = [];
-    bool _allowUploads;
+    bool _clipboard;
+    bool Writable => _root is { ReadOnly: false };
+    int _previewVersion;
     RemoteRoot? _root;
     string _path = "";
     List<RemoteEntry> _entries = [];
@@ -59,7 +61,7 @@ public partial class BrowserWindow : Window
         SetBusy(true, "Connecting…");
         try
         {
-            (_roots, _allowUploads) = await _c.RootsAsync();
+            (_roots, _clipboard) = await _c.RootsAsync();
             RootBox.ItemsSource = _roots;
             RootBox.Visibility = _roots.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
             if (_roots.Count == 0) { ShowEmpty($"{_c.Peer.Name} isn't sharing any folders."); SetBusy(false, ""); return; }
@@ -132,7 +134,7 @@ public partial class BrowserWindow : Window
         }
         Crumbs.ItemsSource = crumbs;
         StatusText.Text = $"{source.Count(e => e.IsDir)} folders, {source.Count(e => !e.IsDir)} files" +
-                          (_allowUploads ? " · Drag files here to send them" : " · This device doesn't accept files");
+                          (Writable ? " · Drag files here to send them" : " · This folder is read-only");
         UpdateButtons();
     }
 
@@ -140,10 +142,167 @@ public partial class BrowserWindow : Window
     {
         UpButton.IsEnabled = _path.Length > 0 || _results != null;
         DownloadButton.IsEnabled = Files.SelectedItems.Count > 0;
-        SendFilesButton.IsEnabled = SendFolderButton.IsEnabled = NewFolderButton.IsEnabled = _allowUploads && _root != null && _results == null;
+        SendFilesButton.IsEnabled = SendFolderButton.IsEnabled = NewFolderButton.IsEnabled = Writable && _results == null;
+        SyncButton.IsEnabled = _root != null && _results == null && _c.Peer.Has("manifest");
+        DeleteItem.IsEnabled = Writable && Files.SelectedItems.Count > 0;
+        ClipboardButton.Visibility = _c.Peer.Has("clipboard") || _clipboard ? Visibility.Visible : Visibility.Collapsed;
+        GetClipItem.IsEnabled = SendClipItem.IsEnabled = _clipboard;
+        ClipboardButton.ToolTip = _clipboard ? "Clipboard sharing" : $"Clipboard sharing is off on {_c.Peer.Name}";
     }
 
-    void Files_SelectionChanged(object sender, SelectionChangedEventArgs e) => UpdateButtons();
+    void Files_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        UpdateButtons();
+        _ = UpdatePreview();
+    }
+
+    static readonly HashSet<string> Previewable = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".heic", ".tif", ".tiff",
+        ".mp4", ".mov", ".m4v", ".mkv", ".avi", ".webm", ".wmv", ".pdf",
+    };
+
+    async Task UpdatePreview()
+    {
+        int version = ++_previewVersion;
+        var row = Files.SelectedItems.Count == 1 ? Files.SelectedItem as EntryRow : null;
+        if (row == null)
+        {
+            PreviewPanel.Visibility = Visibility.Collapsed;
+            PreviewHint.Visibility = Visibility.Visible;
+            PreviewHint.Text = Files.SelectedItems.Count > 1 ? $"{Files.SelectedItems.Count} items selected" : "Select a file to preview it";
+            return;
+        }
+        var e = row.Entry;
+        PreviewHint.Visibility = Visibility.Collapsed;
+        PreviewPanel.Visibility = Visibility.Visible;
+        PreviewName.Text = e.Name;
+        PreviewInfo.Text = e.IsDir ? "Folder" : $"{Format.Bytes(e.Size)} · {e.Modified:g}";
+        PreviewOpen.Content = e.IsDir ? "Open folder" : "Open";
+        PreviewImage.Source = null;
+        PreviewGlyph.Text = row.Glyph;
+        PreviewGlyph.Visibility = Visibility.Visible;
+        if (e.IsDir || _root == null || !_c.Peer.Has("thumb") || !Previewable.Contains(System.IO.Path.GetExtension(e.Name))) return;
+        await Task.Delay(150); // don't fetch while the user is arrowing through the list
+        if (version != _previewVersion) return;
+        PreviewBusy.Visibility = Visibility.Visible;
+        var bytes = await _c.ThumbAsync(_root.Id, e.Path, 600);
+        if (version != _previewVersion) return;
+        PreviewBusy.Visibility = Visibility.Collapsed;
+        if (bytes == null) return;
+        try
+        {
+            var img = new System.Windows.Media.Imaging.BitmapImage();
+            img.BeginInit();
+            img.CacheOption = System.Windows.Media.Imaging.BitmapCacheOption.OnLoad;
+            img.StreamSource = new MemoryStream(bytes);
+            img.EndInit();
+            img.Freeze();
+            PreviewImage.Source = img;
+            PreviewGlyph.Visibility = Visibility.Collapsed;
+        }
+        catch { }
+    }
+
+    /// Opens a remote file with this PC's default app (via a temporary copy).
+    async void OpenFile_Click(object sender, RoutedEventArgs e)
+    {
+        if (Files.SelectedItem is not EntryRow r) return;
+        if (r.Entry.IsDir) { await Open(r.Entry.Path); return; }
+        await OpenRemote(r.Entry);
+    }
+
+    async Task OpenRemote(RemoteEntry entry)
+    {
+        if (_root == null) return;
+        var dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "LocalFiles-preview", Guid.NewGuid().ToString("N")[..8]);
+        var dest = System.IO.Path.Combine(dir, entry.Name);
+        SetBusy(true, $"Opening {entry.Name}…");
+        try
+        {
+            await _c.DownloadAsync(_root.Id, entry.Path, dest, new Progress<(long done, long total)>(p =>
+                StatusText.Text = p.total > 0 ? $"Opening {entry.Name}… {100 * p.done / p.total}%" : $"Opening {entry.Name}…"));
+            Shell.Open(dest);
+            StatusText.Text = $"Opened a copy of {entry.Name}. Use Download to keep it.";
+        }
+        catch (Exception ex) { AppState.ShowError(this, $"Could not open {entry.Name}: {ex.Message}"); }
+        finally { SetBusy(false); }
+    }
+
+    async void Delete_Click(object sender, RoutedEventArgs e)
+    {
+        if (_root == null || !Writable) return;
+        var items = Files.SelectedItems.Cast<EntryRow>().Select(r => r.Entry).ToList();
+        if (items.Count == 0) return;
+        var what = items.Count == 1 ? $"\"{items[0].Name}\"" : $"{items.Count} items";
+        if (MessageBox.Show(this, $"Delete {what} on {_c.Peer.Name}? It goes to that device's Recycle Bin or Trash where it has one.",
+                "LocalFiles", MessageBoxButton.OKCancel, MessageBoxImage.Warning) != MessageBoxResult.OK) return;
+        try
+        {
+            foreach (var x in items) await _c.DeleteAsync(_root.Id, x.Path);
+        }
+        catch (Exception ex) { AppState.ShowError(this, $"Could not delete: {ex.Message}"); }
+        if (_results != null) { _results.RemoveAll(items.Contains); Render(); }
+        else await Open(_path);
+    }
+
+    void Clipboard_Click(object sender, RoutedEventArgs e)
+    {
+        if (ClipboardButton.ContextMenu is { } m) { m.PlacementTarget = ClipboardButton; m.IsOpen = true; }
+    }
+
+    async void GetClipboard_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var text = await _c.GetClipboardAsync();
+            if (text.Length == 0) { StatusText.Text = $"{_c.Peer.Name}'s clipboard has no text."; return; }
+            Clipboard.SetText(text);
+            StatusText.Text = $"Copied {_c.Peer.Name}'s clipboard here ({text.Length} characters). Paste with Ctrl+V.";
+        }
+        catch (Exception ex) { AppState.ShowError(this, ex.Message); }
+    }
+
+    async void SendClipboard_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            if (!Clipboard.ContainsText()) { StatusText.Text = "This PC's clipboard has no text to send."; return; }
+            await _c.SetClipboardAsync(Clipboard.GetText());
+            StatusText.Text = $"Sent your clipboard to {_c.Peer.Name}.";
+        }
+        catch (Exception ex) { AppState.ShowError(this, ex.Message); }
+    }
+
+    void SyncFolder_Click(object sender, RoutedEventArgs e)
+    {
+        if (_root == null) return;
+        if (!S.IsTrustedBy(_c.Peer))
+        {
+            AppState.ShowError(this, $"To sync, this PC must be trusted by {_c.Peer.Name}. Close this window, open {_c.Peer.Name} again and tick \"Trust this PC\" when it asks for the PIN.");
+            return;
+        }
+        var label = _path.Length == 0 ? _root.Name : _path[(_path.LastIndexOf('/') + 1)..];
+        var dlg = new OpenFolderDialog { Title = $"Choose the folder on this PC to keep in sync with \"{label}\" on {_c.Peer.Name}" };
+        if (dlg.ShowDialog(this) != true) return;
+        var local = dlg.FolderName;
+        if (S.Settings.SyncPairs.Any(p => string.Equals(p.LocalPath, local, StringComparison.OrdinalIgnoreCase)))
+        {
+            AppState.ShowError(this, "That folder is already being synced.");
+            return;
+        }
+        if (_root.ReadOnly &&
+            MessageBox.Show(this, $"\"{_root.Name}\" is read-only on {_c.Peer.Name}, so changes made on this PC can't go back. Sync anyway?",
+                "LocalFiles", MessageBoxButton.OKCancel) != MessageBoxResult.OK) return;
+        S.AddSyncPair(new SyncPair
+        {
+            LocalPath = local, PeerId = _c.Peer.Id, PeerName = _c.Peer.Name,
+            Root = _root.Id, RootName = _root.Name, RemotePath = _path,
+        });
+        StatusText.Text = $"Syncing {local} with {label}. See the Sync page for progress.";
+        (Application.Current as App)?.ShowMain();
+        (Application.Current.MainWindow as MainWindow)?.ShowSync();
+    }
 
     async void Up_Click(object sender, RoutedEventArgs e)
     {
@@ -169,7 +328,7 @@ public partial class BrowserWindow : Window
     {
         if (Files.SelectedItem is not EntryRow r) return;
         if (r.Entry.IsDir) await Open(r.Entry.Path);
-        else await Download([r.Entry]);
+        else await OpenRemote(r.Entry);
     }
 
     async void Files_KeyDown(object sender, KeyEventArgs e)
@@ -224,7 +383,7 @@ public partial class BrowserWindow : Window
     {
         var list = paths.ToList();
         if (list.Count == 0 || _root == null) return;
-        if (!_allowUploads) { AppState.ShowError(this, $"{_c.Peer.Name} doesn't accept files. Turn it on there under sharing settings."); return; }
+        if (!Writable) { AppState.ShowError(this, $"\"{_root.Name}\" is read-only on {_c.Peer.Name}."); return; }
         var target = _path;
         StatusText.Text = $"Sending {list.Count} item(s) to {_c.Peer.Name}…";
         var ts = await S.Transfers.UploadAsync(_c, _root.Id, target, list);
@@ -260,7 +419,7 @@ public partial class BrowserWindow : Window
 
     void Window_DragEnter(object sender, DragEventArgs e)
     {
-        bool ok = e.Data.GetDataPresent(DataFormats.FileDrop) && _allowUploads && _results == null;
+        bool ok = e.Data.GetDataPresent(DataFormats.FileDrop) && Writable && _results == null;
         e.Effects = ok ? DragDropEffects.Copy : DragDropEffects.None;
         DropOverlay.Visibility = ok ? Visibility.Visible : Visibility.Collapsed;
     }

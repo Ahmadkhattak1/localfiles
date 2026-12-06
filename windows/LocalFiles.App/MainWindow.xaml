@@ -57,6 +57,12 @@
                             <TextBlock Text="Transfers"/>
                         </StackPanel>
                     </ListBoxItem>
+                    <ListBoxItem>
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock FontFamily="{StaticResource Icons}" Text="&#xE895;" FontSize="16" Margin="0,0,10,0" VerticalAlignment="Center"/>
+                            <TextBlock Text="Sync"/>
+                        </StackPanel>
+                    </ListBoxItem>
                 </ListBox>
             </StackPanel>
         </Border>
@@ -91,7 +97,7 @@
                     <ItemsControl x:Name="PeerList">
                         <ItemsControl.ItemTemplate>
                             <DataTemplate>
-                                <Border Style="{StaticResource CardBorder}" Cursor="Hand" MouseLeftButtonUp="Peer_Click">
+                                <Border Style="{StaticResource CardBorder}" Cursor="Hand" MouseLeftButtonUp="Peer_Click" AllowDrop="True" Drop="Peer_Drop" DragEnter="Peer_DragEnter" ToolTip="Click to open. Drop files here to send them.">
                                     <DockPanel>
                                         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
                                             <Button Content="Forget" Click="Forget_Click" Visibility="{Binding Manual, Converter={StaticResource BoolVis}}"/>
@@ -104,7 +110,7 @@
                                         <StackPanel VerticalAlignment="Center">
                                             <TextBlock Text="{Binding Name}" FontWeight="SemiBold" FontSize="15"/>
                                             <TextBlock Style="{StaticResource Sub}">
-                                                <Run Text="{Binding PlatformLabel, Mode=OneWay}"/><Run Text=" · "/><Run Text="{Binding Address, Mode=OneWay}"/>
+                                                <Run Text="{Binding PlatformLabel, Mode=OneWay}"/><Run Text=" · "/><Run Text="{Binding Address, Mode=OneWay}"/><Run Text=" · drop files here to send"/>
                                             </TextBlock>
                                         </StackPanel>
                                     </DockPanel>
@@ -158,20 +164,50 @@
                         <TextBlock Grid.Row="2" Text="Address" VerticalAlignment="Top" Margin="0,4,0,0"/>
                         <TextBlock x:Name="AddressText" Grid.Row="2" Grid.Column="1" Grid.ColumnSpan="2" Margin="0,4,0,8" FontFamily="Consolas" TextWrapping="Wrap"/>
 
-                        <CheckBox x:Name="AllowUploads" Grid.Row="3" Grid.ColumnSpan="3" Content="Let other devices send files to this PC"
-                                  Checked="AllowUploads_Changed" Unchecked="AllowUploads_Changed" Margin="0,4,0,0"/>
+                        <CheckBox x:Name="ClipboardBox" Grid.Row="3" Grid.ColumnSpan="3" Content="Share clipboard: devices signed in here can read and set this PC's copied text"
+                                  Checked="Clipboard_Changed" Unchecked="Clipboard_Changed" Margin="0,4,0,0"/>
                     </Grid>
                 </Border>
 
                 <Border Style="{StaticResource CardBorder}">
                     <StackPanel>
                         <TextBlock Text="Shared folders" Style="{StaticResource H2}"/>
-                        <TextBlock Style="{StaticResource Sub}" Text="Other devices can browse everything inside these folders. Add a whole drive (like C:\) to share all of it." Margin="0,0,0,8"/>
-                        <ListBox x:Name="FolderList" MinHeight="60" MaxHeight="200" Margin="0,0,0,8"/>
+                        <TextBlock Style="{StaticResource Sub}" Text="Other devices can browse everything inside these folders, and nothing outside them. Read-only folders can be browsed and downloaded but not changed." Margin="0,0,0,8"/>
+                        <ListBox x:Name="FolderList" MinHeight="60" MaxHeight="220" Margin="0,0,0,8" HorizontalContentAlignment="Stretch">
+                            <ListBox.ItemTemplate>
+                                <DataTemplate>
+                                    <DockPanel>
+                                        <CheckBox DockPanel.Dock="Right" Content="Read-only" IsChecked="{Binding ReadOnly, Mode=OneWay}" Click="ReadOnly_Click" Margin="12,0,0,0" VerticalAlignment="Center"/>
+                                        <TextBlock Text="{Binding Path}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                                    </DockPanel>
+                                </DataTemplate>
+                            </ListBox.ItemTemplate>
+                        </ListBox>
                         <StackPanel Orientation="Horizontal">
                             <Button Content="Add folder…" Click="AddFolder_Click"/>
                             <Button Content="Remove selected" Click="RemoveFolder_Click"/>
                         </StackPanel>
+                    </StackPanel>
+                </Border>
+
+                <Border Style="{StaticResource CardBorder}">
+                    <StackPanel>
+                        <TextBlock Text="Trusted devices" Style="{StaticResource H2}"/>
+                        <TextBlock Style="{StaticResource Sub}" Text="These devices entered the PIN once and chose to be remembered, so they connect without it. Remove one to make it ask for the PIN again." Margin="0,0,0,8"/>
+                        <TextBlock x:Name="NoTrusted" Text="None yet" Style="{StaticResource Sub}"/>
+                        <ItemsControl x:Name="TrustedList">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <DockPanel Margin="0,0,0,6">
+                                        <Button DockPanel.Dock="Right" Content="Remove" Click="RemoveTrusted_Click" Margin="0"/>
+                                        <StackPanel VerticalAlignment="Center">
+                                            <TextBlock Text="{Binding ClientName}" FontWeight="SemiBold"/>
+                                            <TextBlock Style="{StaticResource Sub}"><Run Text="Last seen "/><Run Text="{Binding LastSeen, Mode=OneWay, StringFormat=g}"/></TextBlock>
+                                        </StackPanel>
+                                    </DockPanel>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
                     </StackPanel>
                 </Border>
 
@@ -224,6 +260,46 @@
                 </ItemsControl>
             </ScrollViewer>
             <TextBlock x:Name="NoTransfers" Grid.Row="1" Text="Nothing transferred yet." Style="{StaticResource Sub}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+        </Grid>
+
+        <!-- Sync -->
+        <Grid x:Name="SyncPage" Grid.Column="1" Margin="24,20" Visibility="Collapsed">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="*"/>
+            </Grid.RowDefinitions>
+            <DockPanel>
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Top">
+                    <Button x:Name="SyncNowButton" Content="Sync now" Click="SyncNow_Click" Margin="0"/>
+                </StackPanel>
+                <TextBlock Text="Folder sync" Style="{StaticResource H1}"/>
+            </DockPanel>
+            <TextBlock Grid.Row="1" Style="{StaticResource Sub}" Margin="0,0,0,12"
+                       Text="Keep a folder on this PC and a folder on another device the same. Changes go both ways every 30 seconds while both are on the network. If a file changed on both sides, both copies are kept. To add one, open a device, go to a folder and click Sync this folder."/>
+            <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto">
+                <ItemsControl x:Name="SyncList">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate>
+                            <Border Style="{StaticResource CardBorder}" Padding="12">
+                                <DockPanel>
+                                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Button Content="{Binding ToggleText}" Click="ToggleSync_Click"/>
+                                        <Button Content="Open folder" Click="OpenSyncFolder_Click"/>
+                                        <Button Content="Remove" Click="RemoveSync_Click" Margin="0"/>
+                                    </StackPanel>
+                                    <StackPanel Margin="0,0,12,0">
+                                        <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                                        <TextBlock Text="{Binding Detail}" Style="{StaticResource Sub}" TextTrimming="CharacterEllipsis"/>
+                                        <TextBlock Text="{Binding Status}" Style="{StaticResource Sub}" TextWrapping="Wrap"/>
+                                    </StackPanel>
+                                </DockPanel>
+                            </Border>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </ScrollViewer>
+            <TextBlock x:Name="NoSync" Grid.Row="2" Text="No synced folders yet." Style="{StaticResource Sub}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
         </Grid>
     </Grid>
 </Window>
