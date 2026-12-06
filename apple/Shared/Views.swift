@@ -131,6 +131,7 @@ struct RootView: View {
                 Label("Sync", systemImage: "arrow.triangle.2.circlepath").tag(AppTab.sync)
             }
             .navigationSplitViewColumnWidth(200)
+            .safeAreaInset(edge: .bottom) { UpdateCard().padding(10) }
             .onChange(of: model.requestedTab) { t in
                 guard let t else { return }
                 tab = t
@@ -150,6 +151,7 @@ struct RootView: View {
         TabView(selection: $iosTab) {
             NavigationStack(path: $path) {
                 DevicesView(onOpen: open)
+                    .safeAreaInset(edge: .top) { UpdateCard().padding(.horizontal) }
                     .navigationDestination(for: String.self) { id in
                         if let c = model.clients[id] { BrowserView(client: c) } else { Text("Not connected") }
                     }

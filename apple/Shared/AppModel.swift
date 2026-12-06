@@ -209,6 +209,7 @@ final class AppModel: ObservableObject {
     private var syncTimer: Timer?
 
     func start() {
+        Updater.shared.start()
         discovery.start()
         for m in Settings.manualPeers { Task { _ = await discovery.addManual(m) } }
         if Settings.sharingEnabled { startSharing() }

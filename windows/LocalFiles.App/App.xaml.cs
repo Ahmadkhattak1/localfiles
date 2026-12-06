@@ -43,6 +43,7 @@ public partial class App : Application
         SetUpTray();
         try { State.Start(); } catch (Exception ex) { Log.Write($"Start failed: {ex}"); }
         SendTo.Listen();
+        Updater.Start();
         if (sendFiles.Count > 0) _ = SendTo.PickAndSendAsync(sendFiles);
         if (syncFolder != null) _ = SendTo.PickAndSyncAsync(syncFolder);
         try { _clipWatcher = ClipboardWatcher.Start(() => State.OnLocalClipboardChanged()); }

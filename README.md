@@ -33,6 +33,13 @@ Go to **[Releases](../../releases)** and download the file for your device:
 | iPhone / iPad (iOS 16+) | `LocalFiles-x.y.z-iOS-unsigned.ipa` (needs signing, see below) |
 | Android 10+ | `LocalFiles-x.y.z-Android.apk` |
 
+### Updates
+
+From 0.3.0 on, LocalFiles checks GitHub for a newer release once, quietly, a little after it opens (and once a day if
+it stays open). There are no popups: when a new version is out, a small **Update** card appears in the sidebar (Mac,
+Windows) or at the top of Devices (Android). One click downloads it, installs it and reopens the app. The portable
+Windows zip and iPhone builds link to the release page instead, since they can't replace themselves.
+
 ### Mac
 
 1. Open the `.dmg` and drag **LocalFiles** into **Applications**.

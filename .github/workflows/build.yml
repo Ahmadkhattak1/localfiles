@@ -26,8 +26,10 @@ jobs:
       - name: Test core
         run: dotnet test windows/LocalFiles.Tests -c Release
       - name: Publish app
+        shell: bash
         run: >
           dotnet publish windows/LocalFiles.App -c Release -r win-x64 --self-contained
+          -p:Version=$(cat VERSION | tr -d '[:space:]')
           -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true
           -p:IncludeNativeLibrariesForSelfExtract=true -p:PublishReadyToRun=true
           -p:DebugType=none -o out/win-x64

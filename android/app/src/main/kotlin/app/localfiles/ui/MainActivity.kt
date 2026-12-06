@@ -66,6 +66,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         LocalFilesApp.state.discovery.start()
+        app.localfiles.Updater.checkSoon(this)
     }
 
     /** "Share › LocalFiles" from another app: remember the files and let the user pick a device and folder. */

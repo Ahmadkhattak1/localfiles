@@ -43,3 +43,5 @@ Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
 
 [Run]
 Filename: "{app}\LocalFiles.exe"; Description: "Start LocalFiles"; Flags: nowait postinstall skipifsilent
+; In-app updates run this installer silently; start the new version when it's done.
+Filename: "{app}\LocalFiles.exe"; Flags: nowait runasoriginaluser; Check: WizardSilent
