@@ -55,7 +55,16 @@ public partial class MainWindow : Window
         SyncNowButton.IsEnabled = !S.Syncing && pairs.Count > 0;
         SyncNowButton.Content = S.Syncing ? "Syncing…" : "Sync now";
         var clients = S.ConnectedClients;
-        ClientList.ItemsSource = clients.Count == 0 ? new[] { "None yet" } : clients;
+        ClientList.ItemsSource = clients.Count == 0 ? new[] { "Nobody right now" } : clients;
+        PeerList.Items.Refresh(); // re-evaluates the "Connected" badges
+        var incoming = S.IncomingOnly;
+        IncomingCard.Visibility = incoming.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        IncomingText.Text = string.Join(", ", incoming.Select(c => $"{c.Name} ({c.Address})"));
+        if (S.Peers.Count == 0 && incoming.Count > 0) NoDevices.Visibility = Visibility.Collapsed;
+        var targets = S.ClipboardTargets;
+        ClipboardHint.Text = !S.Settings.ClipboardEnabled ? "Turn it on here and on your other devices."
+            : targets > 0 ? $"Copies go to {targets} connected device{(targets == 1 ? "" : "s")} right away."
+            : "Waiting for a connected device with clipboard sharing on. Open your other device once here and tick \"Trust this PC\" so it stays connected.";
         NoTransfers.Visibility = S.Transfers.Items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 

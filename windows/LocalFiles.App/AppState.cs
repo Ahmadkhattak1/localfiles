@@ -11,9 +11,14 @@ public sealed class AppState : IDisposable
     readonly SynchronizationContext? _ui;
     FileServer? _server;
     X509Certificate2? _cert;
-    readonly Dictionary<string, PeerClient> _syncClients = [];
+    readonly Dictionary<string, PeerClient> _links = [];
     readonly SemaphoreSlim _syncLock = new(1, 1);
-    Timer? _syncTimer;
+    readonly SemaphoreSlim _linkLock = new(1, 1);
+    readonly Dictionary<string, bool> _peerClipboard = [];
+    readonly Dictionary<string, int> _browsing = [];
+    Timer? _syncTimer, _linkTimer;
+    string _connectedSig = "";
+    volatile string? _lastClip;
 
     public Settings Settings { get; } = Settings.Load();
     public Discovery Discovery { get; }
@@ -28,7 +33,7 @@ public sealed class AppState : IDisposable
     {
         _ui = ui;
         Discovery = new Discovery(Settings.DeviceId);
-        Discovery.Changed += () => OnUi(SyncPeers);
+        Discovery.Changed += () => OnUi(() => { SyncPeers(); _ = MaintainLinksAsync(); });
         Discovery.Log += m => Log.Write(m);
         Transfers = new TransferManager(Settings, ui);
     }
@@ -52,6 +57,7 @@ public sealed class AppState : IDisposable
         if (Settings.SharingEnabled) StartSharing();
         foreach (var m in Settings.ManualPeers) _ = Discovery.AddManualAsync(m);
         _syncTimer = new Timer(_ => OnUi(() => _ = SyncAllAsync()), null, TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(30));
+        _linkTimer = new Timer(_ => OnUi(() => _ = MaintainLinksAsync()), null, TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(15));
     }
 
     public bool Sharing => _server?.Running ?? false;
@@ -103,7 +109,7 @@ public sealed class AppState : IDisposable
             TrustedDevices = Settings.TrustedDevices,
             ClipboardEnabled = Settings.ClipboardEnabled,
             ClipboardRead = ClipboardText.Read,
-            ClipboardWrite = ClipboardText.Write,
+            ClipboardWrite = text => { _lastClip = text; return ClipboardText.Write(text); },
             Thumbnailer = ShellThumbnails.Jpeg,
             Recycle = RecycleBin.Send,
         };
@@ -213,7 +219,7 @@ public sealed class AppState : IDisposable
     {
         Settings.SavedPeers.Remove(peerId);
         Settings.Save();
-        lock (_syncClients) { if (_syncClients.Remove(peerId, out var c)) c.Dispose(); }
+        lock (_links) { if (_links.Remove(peerId, out var c)) c.Dispose(); }
         Raise();
     }
 
@@ -276,6 +282,122 @@ public sealed class AppState : IDisposable
         return client;
     }
 
+    // ---- connections ---------------------------------------------------------
+    // The app stays signed in to every trusted device on the network. That keeps the
+    // "Connected" status honest (a check-in every 15 s) and lets the clipboard go across instantly.
+
+    public bool IsConnectedTo(string peerId)
+    {
+        lock (_links) if (_links.ContainsKey(peerId)) return true;
+        lock (_browsing) return _browsing.ContainsKey(peerId);
+    }
+
+    public bool IsConnectedFrom(string peerId) =>
+        _server?.ActiveClients().Any(c => c.ClientId == peerId) ?? false;
+
+    /// Devices signed in to this PC right now that aren't in the device list (e.g. an iPhone with sharing off).
+    public IReadOnlyList<ActiveClient> IncomingOnly =>
+        (_server?.ActiveClients() ?? []).Where(c => !Peers.Any(p => p.Id == c.ClientId)).ToList();
+
+    public void BeginBrowsing(string peerId)
+    {
+        lock (_browsing) _browsing[peerId] = _browsing.GetValueOrDefault(peerId) + 1;
+        CheckConnectedChanged();
+    }
+
+    public void EndBrowsing(string peerId)
+    {
+        lock (_browsing)
+            if (_browsing.TryGetValue(peerId, out var n)) { if (n <= 1) _browsing.Remove(peerId); else _browsing[peerId] = n - 1; }
+        CheckConnectedChanged();
+    }
+
+    void CheckConnectedChanged()
+    {
+        var sig = string.Join(",", Peers.Select(p => $"{p.Id}:{IsConnectedTo(p.Id)}:{IsConnectedFrom(p.Id)}"))
+                  + "|" + string.Join(",", IncomingOnly.Select(c => c.ClientId + c.Name));
+        if (sig == _connectedSig) return;
+        _connectedSig = sig;
+        Raise();
+    }
+
+    async Task MaintainLinksAsync()
+    {
+        if (!await _linkLock.WaitAsync(0)) return;
+        try
+        {
+            var peers = Discovery.Peers.Where(p => Settings.SavedPeers.ContainsKey(p.Id)).ToList();
+            List<string> stale;
+            lock (_links) stale = _links.Keys.Where(id => !peers.Any(p => p.Id == id)).ToList();
+            foreach (var id in stale) DropLink(id);
+            foreach (var peer in peers)
+            {
+                PeerClient? c;
+                lock (_links) _links.TryGetValue(peer.Id, out c);
+                try
+                {
+                    if (c == null || c.Peer.Host != peer.Host || c.Peer.Port != peer.Port)
+                    {
+                        if (c != null) DropLink(peer.Id);
+                        c = await ConnectAsync(peer, null);
+                        if (c == null) continue;
+                        lock (_links) _links[peer.Id] = c;
+                    }
+                    var (_, clip) = await c.RootsAsync(); // also the check-in
+                    lock (_peerClipboard) _peerClipboard[peer.Id] = clip;
+                }
+                catch (Exception e)
+                {
+                    Log.Write($"Link to {peer.Name}: {e.Message}");
+                    DropLink(peer.Id); // signs in again next round
+                }
+            }
+        }
+        finally
+        {
+            _linkLock.Release();
+            CheckConnectedChanged();
+        }
+    }
+
+    void DropLink(string peerId)
+    {
+        lock (_links) { if (_links.Remove(peerId, out var c)) c.Dispose(); }
+        lock (_peerClipboard) _peerClipboard.Remove(peerId);
+    }
+
+    /// Called whenever this PC's clipboard changes: sends the text to every connected device that shares its clipboard.
+    public void OnLocalClipboardChanged()
+    {
+        if (!Settings.ClipboardEnabled) return;
+        string? text;
+        try { text = ClipboardText.Read(); } catch { return; }
+        if (string.IsNullOrEmpty(text) || text == _lastClip) return;
+        _lastClip = text;
+        if (System.Text.Encoding.UTF8.GetByteCount(text) > 1 << 20) return;
+        List<(string Id, PeerClient C)> targets;
+        lock (_links) targets = _links.Select(kv => (kv.Key, kv.Value)).ToList();
+        foreach (var (id, c) in targets)
+        {
+            bool on;
+            lock (_peerClipboard) on = _peerClipboard.GetValueOrDefault(id);
+            if (!on) continue;
+            _ = Task.Run(async () =>
+            {
+                try { await c.SetClipboardAsync(text); }
+                catch (Exception e) { Log.Write($"Clipboard to {c.Peer.Name}: {e.Message}"); }
+            });
+        }
+    }
+
+    public int ClipboardTargets
+    {
+        get
+        {
+            lock (_links) lock (_peerClipboard) return _links.Keys.Count(id => _peerClipboard.GetValueOrDefault(id));
+        }
+    }
+
     // ---- folder sync --------------------------------------------------------
 
     public void AddSyncPair(SyncPair p)
@@ -284,6 +406,54 @@ public sealed class AppState : IDisposable
         Settings.Save();
         Raise();
         _ = SyncAllAsync(p.Id);
+    }
+
+    public const string SyncFolderName = "LocalFiles Sync";
+
+    /// Right-click › Sync with LocalFiles: creates "LocalFiles Sync\<folder>" on the device and keeps the two in step.
+    public async Task<bool> QuickSyncAsync(string localFolder, PeerInfo peer, Window? owner)
+    {
+        localFolder = Path.TrimEndingDirectorySeparator(Path.GetFullPath(localFolder));
+        if (Settings.SyncPairs.Any(p => string.Equals(p.LocalPath, localFolder, StringComparison.OrdinalIgnoreCase)))
+        {
+            ShowError(owner, "That folder is already being synced. See the Sync page.");
+            return false;
+        }
+        var client = await ConnectAsync(peer, owner ?? Application.Current.MainWindow);
+        if (client == null) return false;
+        try
+        {
+            if (!Settings.SavedPeers.ContainsKey(peer.Id))
+            {
+                ShowError(owner, $"To sync, {peer.Name} has to trust this PC. Try again and tick \"Trust this PC\" when it asks for the PIN.");
+                return false;
+            }
+            var (roots, _) = await client.RootsAsync();
+            var root = roots.FirstOrDefault(r => !r.ReadOnly);
+            if (root == null)
+            {
+                ShowError(owner, $"{peer.Name} has no shared folder that accepts changes (they're all read-only).");
+                return false;
+            }
+            var name = Path.GetFileName(localFolder);
+            if (string.IsNullOrEmpty(name)) name = "Drive " + localFolder.TrimEnd(':', '\\');
+            try { await client.MkdirAsync(root.Id, "", SyncFolderName); } catch (PeerException e) when (e.Status == 409) { }
+            string remote;
+            try { remote = await client.MkdirAsync(root.Id, SyncFolderName, name); }
+            catch (PeerException e) when (e.Status == 409) { remote = $"{SyncFolderName}/{name}"; }
+            AddSyncPair(new SyncPair
+            {
+                LocalPath = localFolder, PeerId = peer.Id, PeerName = peer.Name,
+                Root = root.Id, RootName = root.Name, RemotePath = remote.Trim('/'),
+            });
+            return true;
+        }
+        catch (Exception e)
+        {
+            ShowError(owner, $"Couldn't set up sync with {peer.Name}: {e.Message}");
+            return false;
+        }
+        finally { client.Dispose(); }
     }
 
     public void RemoveSyncPair(string id)
@@ -320,13 +490,13 @@ public sealed class AppState : IDisposable
                 try
                 {
                     PeerClient? c;
-                    lock (_syncClients) _syncClients.TryGetValue(peer.Id, out c);
+                    lock (_links) _links.TryGetValue(peer.Id, out c);
                     if (c == null || c.Peer.Host != peer.Host || c.Peer.Port != peer.Port)
                     {
                         c?.Dispose();
                         c = await ConnectAsync(peer, null);
                         if (c == null) { pair.LastResult = $"Couldn't sign in to {pair.PeerName}"; continue; }
-                        lock (_syncClients) _syncClients[peer.Id] = c;
+                        lock (_links) _links[peer.Id] = c;
                     }
                     SyncSummary summary;
                     try { summary = await SyncEngine.RunAsync(pair, c, Settings.SyncStatePath(pair.Id), RecycleBin.Send, m => Log.Write($"sync: {m}")); }
@@ -336,7 +506,7 @@ public sealed class AppState : IDisposable
                         c.Dispose();
                         c = await ConnectAsync(peer, null);
                         if (c == null) throw;
-                        lock (_syncClients) _syncClients[peer.Id] = c;
+                        lock (_links) _links[peer.Id] = c;
                         summary = await SyncEngine.RunAsync(pair, c, Settings.SyncStatePath(pair.Id), RecycleBin.Send, m => Log.Write($"sync: {m}"));
                     }
                     pair.LastSync = DateTime.UtcNow;
@@ -362,6 +532,7 @@ public sealed class AppState : IDisposable
     public void Dispose()
     {
         try { _syncTimer?.Dispose(); } catch { }
+        try { _linkTimer?.Dispose(); } catch { }
         try { _server?.Stop(); } catch { }
         try { Discovery.Dispose(); } catch { }
     }

@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Windows;
@@ -26,6 +27,28 @@ public static class ClipboardText
     public static string? Read() => OnUi(() => Clipboard.ContainsText() ? Clipboard.GetText() : "");
 
     public static bool Write(string text) => OnUi(() => { Clipboard.SetText(text); return true; });
+}
+
+/// Tells us whenever anything on this PC changes the clipboard (no polling).
+public static class ClipboardWatcher
+{
+    [DllImport("user32.dll", SetLastError = true)]
+    static extern bool AddClipboardFormatListener(IntPtr hwnd);
+
+    const int WM_CLIPBOARDUPDATE = 0x031D;
+
+    public static HwndSource Start(Action onChange)
+    {
+        var src = new HwndSource(new HwndSourceParameters("LocalFilesClipboard") { WindowStyle = 0, ParentWindow = new IntPtr(-3) });
+        src.AddHook((IntPtr hwnd, int msg, IntPtr w, IntPtr l, ref bool handled) =>
+        {
+            if (msg == WM_CLIPBOARDUPDATE)
+                Application.Current?.Dispatcher.BeginInvoke(onChange, System.Windows.Threading.DispatcherPriority.Background);
+            return IntPtr.Zero;
+        });
+        if (!AddClipboardFormatListener(src.Handle)) throw new Win32Exception(Marshal.GetLastWin32Error());
+        return src;
+    }
 }
 
 /// Moves files to the Recycle Bin instead of deleting them.

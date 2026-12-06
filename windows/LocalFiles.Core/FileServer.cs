@@ -29,6 +29,8 @@ public sealed class HttpError(int status, string message, object? extra = null) 
     public object? Extra { get; } = extra;
 }
 
+public sealed record ActiveClient(string ClientId, string Name, string Address);
+
 /// Serves this device's shared folders to other LocalFiles devices over TLS.
 public sealed class FileServer : IDisposable
 {
@@ -38,6 +40,7 @@ public sealed class FileServer : IDisposable
         public string Address { get; } = address;
         public string ClientId { get; } = clientId;
         public bool ViaDevice { get; } = viaDevice;
+        public DateTime LastSeen { get; set; } = DateTime.UtcNow;
     }
 
     sealed class UploadSession
@@ -128,8 +131,17 @@ public sealed class FileServer : IDisposable
 
     void RaiseTrusted() { try { TrustedChanged?.Invoke(); } catch { } }
 
-    public IReadOnlyList<string> ConnectedClients =>
-        _sessions.Values.Select(s => $"{s.ClientName} ({s.Address})").Distinct().ToList();
+    /// Devices that made a signed-in request recently (connected apps check in every ~15 s).
+    public IReadOnlyList<ActiveClient> ActiveClients(TimeSpan? within = null)
+    {
+        var since = DateTime.UtcNow - (within ?? TimeSpan.FromSeconds(45));
+        return _sessions.Values.Where(s => s.LastSeen >= since)
+            .GroupBy(s => s.ClientId.Length > 0 ? s.ClientId : s.ClientName + "@" + s.Address)
+            .Select(g => { var s = g.OrderByDescending(x => x.LastSeen).First(); return new ActiveClient(s.ClientId, s.ClientName, s.Address); })
+            .ToList();
+    }
+
+    public IReadOnlyList<string> ConnectedClients => ActiveClients().Select(c => $"{c.Name} ({c.Address})").ToList();
 
     public int Start(int port = Protocol.DefaultPort)
     {
@@ -430,6 +442,7 @@ public sealed class FileServer : IDisposable
         if (req.Headers.TryGetValue("Authorization", out var a) && a.StartsWith("Bearer ")) token = a[7..];
         else if (req.Query.TryGetValue("t", out var t)) token = t;
         if (token == null || !_sessions.TryGetValue(token, out var s)) throw new HttpError(401, "PIN required");
+        s.LastSeen = DateTime.UtcNow;
         return s;
     }
 
@@ -880,7 +893,6 @@ public sealed class FileServer : IDisposable
         bool ok = false;
         try { ok = ClipboardWrite?.Invoke(text) ?? false; } catch { }
         if (!ok) throw new HttpError(409, "The clipboard can't be changed right now");
-        Log($"{session.ClientName} sent you their clipboard");
         await Json(s, req, new { ok = true });
     }
 

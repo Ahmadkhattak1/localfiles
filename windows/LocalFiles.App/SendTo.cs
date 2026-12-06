@@ -58,6 +58,28 @@ public static class SendTo
         await SendAsync(null, dlg.Selected, files);
     }
 
+    public const string SyncMarker = "\u0001sync";
+
+    /// Explorer's right-click › "Sync with LocalFiles" on a folder.
+    public static async Task PickAndSyncAsync(string folder)
+    {
+        if (!Directory.Exists(folder)) return;
+        var peers = App.State.Peers.ToList();
+        for (int i = 0; i < 10 && peers.Count == 0; i++) { await Task.Delay(500); peers = App.State.Peers.ToList(); }
+        if (peers.Count == 0)
+        {
+            AppState.ShowError(null, "No devices found on this network. Turn on sharing on the other device and try again.");
+            return;
+        }
+        var dlg = new DevicePicker($"Keep \"{Path.GetFileName(folder.TrimEnd('\\'))}\" in sync with:", peers);
+        if (dlg.ShowDialog() != true || dlg.Selected == null) return;
+        if (await App.State.QuickSyncAsync(folder, dlg.Selected, null))
+        {
+            (Application.Current as App)?.ShowMain();
+            (Application.Current.MainWindow as MainWindow)?.ShowSync();
+        }
+    }
+
     /// If another LocalFiles is running, hands it the files and returns true.
     public static bool ForwardToRunningInstance(IReadOnlyList<string> files)
     {
@@ -89,6 +111,7 @@ public static class SendTo
                     Application.Current.Dispatcher.Invoke(() =>
                     {
                         if (files.Length == 0) (Application.Current as App)?.ShowMain();
+                        else if (files[0] == SyncMarker) { if (files.Length > 1) _ = PickAndSyncAsync(files[1]); }
                         else _ = PickAndSendAsync(files);
                     });
                 }

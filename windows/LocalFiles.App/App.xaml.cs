@@ -12,15 +12,17 @@ public partial class App : Application
     bool _toldAboutTray;
 
     static Mutex? _single;
+    static System.Windows.Interop.HwndSource? _clipWatcher;
 
     protected override void OnStartup(StartupEventArgs e)
     {
         // One LocalFiles per user. A second launch (from the Start menu or "Send to") hands over to the first.
         var sendFiles = e.Args.SkipWhile(a => a != "--send").Skip(1).ToList();
+        var syncFolder = e.Args.SkipWhile(a => a != "--sync").Skip(1).FirstOrDefault();
         _single = new Mutex(true, "LocalFiles-single-instance-" + Environment.UserName, out bool first);
         if (!first)
         {
-            SendTo.ForwardToRunningInstance(sendFiles);
+            SendTo.ForwardToRunningInstance(syncFolder != null ? [SendTo.SyncMarker, syncFolder] : sendFiles);
             Shutdown();
             return;
         }
@@ -42,6 +44,9 @@ public partial class App : Application
         try { State.Start(); } catch (Exception ex) { Log.Write($"Start failed: {ex}"); }
         SendTo.Listen();
         if (sendFiles.Count > 0) _ = SendTo.PickAndSendAsync(sendFiles);
+        if (syncFolder != null) _ = SendTo.PickAndSyncAsync(syncFolder);
+        try { _clipWatcher = ClipboardWatcher.Start(() => State.OnLocalClipboardChanged()); }
+        catch (Exception ex) { Log.Write($"Clipboard watcher failed: {ex}"); }
     }
 
     void OnUiException(object sender, DispatcherUnhandledExceptionEventArgs e)

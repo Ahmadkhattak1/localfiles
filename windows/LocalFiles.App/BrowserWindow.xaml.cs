@@ -47,7 +47,8 @@ public partial class BrowserWindow : Window
         HiddenBox.IsChecked = S.Settings.ShowHidden;
         SearchBox.TextChanged += (_, _) => SearchHint.Visibility = SearchBox.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
         Loaded += async (_, _) => await LoadRoots();
-        Closed += (_, _) => _c.Dispose();
+        S.BeginBrowsing(client.Peer.Id);
+        Closed += (_, _) => { S.EndBrowsing(client.Peer.Id); _c.Dispose(); };
     }
 
     void SetBusy(bool b, string? status = null)

@@ -6,6 +6,7 @@
     <Application.Resources>
         <local:BoolVisConverter x:Key="BoolVis"/>
         <local:PlatformGlyphConverter x:Key="PlatformGlyph"/>
+        <local:PeerStatusConverter x:Key="PeerStatus"/>
         <SolidColorBrush x:Key="Accent" Color="#2563EB"/>
         <SolidColorBrush x:Key="AccentLight" Color="#DBEAFE"/>
         <SolidColorBrush x:Key="Muted" Color="#6B7280"/>

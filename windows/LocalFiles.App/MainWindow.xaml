@@ -94,6 +94,7 @@
                     <ProgressBar x:Name="ScanProgress" IsIndeterminate="True" Height="4" Margin="0,14,0,0" Visibility="Collapsed"/>
                 </StackPanel>
                 <ScrollViewer VerticalScrollBarVisibility="Auto">
+                  <StackPanel>
                     <ItemsControl x:Name="PeerList">
                         <ItemsControl.ItemTemplate>
                             <DataTemplate>
@@ -108,7 +109,10 @@
                                                        HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{StaticResource Accent}"/>
                                         </Border>
                                         <StackPanel VerticalAlignment="Center">
-                                            <TextBlock Text="{Binding Name}" FontWeight="SemiBold" FontSize="15"/>
+                                            <StackPanel Orientation="Horizontal">
+                                                <TextBlock Text="{Binding Name}" FontWeight="SemiBold" FontSize="15"/>
+                                                <TextBlock Text="{Binding Converter={StaticResource PeerStatus}}" Foreground="#16A34A" FontWeight="SemiBold" Margin="10,1,0,0" VerticalAlignment="Center"/>
+                                            </StackPanel>
                                             <TextBlock Style="{StaticResource Sub}">
                                                 <Run Text="{Binding PlatformLabel, Mode=OneWay}"/><Run Text=" · "/><Run Text="{Binding Address, Mode=OneWay}"/><Run Text=" · drop files here to send"/>
                                             </TextBlock>
@@ -118,6 +122,13 @@
                             </DataTemplate>
                         </ItemsControl.ItemTemplate>
                     </ItemsControl>
+                    <Border x:Name="IncomingCard" Style="{StaticResource CardBorder}" Visibility="Collapsed">
+                        <StackPanel>
+                            <TextBlock Text="Also connected to this PC" FontWeight="SemiBold"/>
+                            <TextBlock x:Name="IncomingText" Style="{StaticResource Sub}" TextWrapping="Wrap"/>
+                        </StackPanel>
+                    </Border>
+                  </StackPanel>
                 </ScrollViewer>
             </Grid>
         </Grid>
@@ -164,8 +175,11 @@
                         <TextBlock Grid.Row="2" Text="Address" VerticalAlignment="Top" Margin="0,4,0,0"/>
                         <TextBlock x:Name="AddressText" Grid.Row="2" Grid.Column="1" Grid.ColumnSpan="2" Margin="0,4,0,8" FontFamily="Consolas" TextWrapping="Wrap"/>
 
-                        <CheckBox x:Name="ClipboardBox" Grid.Row="3" Grid.ColumnSpan="3" Content="Share clipboard: devices signed in here can read and set this PC's copied text"
-                                  Checked="Clipboard_Changed" Unchecked="Clipboard_Changed" Margin="0,4,0,0"/>
+                        <StackPanel Grid.Row="3" Grid.ColumnSpan="3" Margin="0,4,0,0">
+                            <CheckBox x:Name="ClipboardBox" Content="Share clipboard: text you copy here appears on your connected devices instantly, and theirs here"
+                                      Checked="Clipboard_Changed" Unchecked="Clipboard_Changed"/>
+                            <TextBlock x:Name="ClipboardHint" Style="{StaticResource Sub}" TextWrapping="Wrap" Margin="22,2,0,0"/>
+                        </StackPanel>
                     </Grid>
                 </Border>
 
@@ -213,7 +227,7 @@
 
                 <Border Style="{StaticResource CardBorder}">
                     <StackPanel>
-                        <TextBlock Text="Connected devices" Style="{StaticResource H2}"/>
+                        <TextBlock Text="Connected to this PC now" Style="{StaticResource H2}"/>
                         <ItemsControl x:Name="ClientList"/>
                         <TextBlock Text="Recent activity" Style="{StaticResource H2}" Margin="0,12,0,6"/>
                         <ItemsControl x:Name="ActivityList" MaxHeight="220"/>
