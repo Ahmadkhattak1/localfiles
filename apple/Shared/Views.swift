@@ -10,18 +10,59 @@ import PhotosUI
 
 // MARK: - App
 
+#if os(macOS)
+/// Finder › right-click › Services (or Quick Actions) › "Send with LocalFiles".
+final class ServicesProvider: NSObject {
+    static var deliver: (([URL]) -> Void)?
+
+    @objc func sendFiles(_ pboard: NSPasteboard, userData: String?, error: AutoreleasingUnsafeMutablePointer<NSString?>) {
+        let urls = (pboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]) ?? []
+        guard !urls.isEmpty else { return }
+        NSApp.activate(ignoringOtherApps: true)
+        Self.deliver?(urls)
+    }
+}
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    let services = ServicesProvider()
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.servicesProvider = services
+        NSUpdateDynamicServices()
+    }
+    func application(_ application: NSApplication, open urls: [URL]) {
+        ServicesProvider.deliver?(urls.filter(\.isFileURL))
+    }
+}
+#endif
+
 @main
 struct LocalFilesApp: App {
     @StateObject private var model = AppModel()
     @Environment(\.scenePhase) private var phase
+    #if os(macOS)
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
+    #endif
 
     var body: some Scene {
         WindowGroup("LocalFiles") {
             RootView()
                 .environmentObject(model)
                 .environmentObject(model.discovery)
-                .onAppear { model.start() }
+                .onAppear {
+                    model.start()
+                    #if os(macOS)
+                    ServicesProvider.deliver = { urls in Task { @MainActor in model.pendingSend = urls } }
+                    #endif
+                }
                 .onChange(of: phase) { p in if p == .active { model.resume() } }
+                .onOpenURL { url in
+                    // Files shared to LocalFiles from another app ("Open in" / share sheet).
+                    guard url.isFileURL else { return }
+                    model.pendingSend = [url]
+                }
+                .sheet(isPresented: Binding(get: { !model.pendingSend.isEmpty }, set: { if !$0 { model.pendingSend = [] } })) {
+                    SendPicker(urls: model.pendingSend).environmentObject(model).environmentObject(model.discovery)
+                }
         }
         #if os(macOS)
         .defaultSize(width: 900, height: 620)
@@ -41,7 +82,7 @@ struct LocalFilesApp: App {
     }
 }
 
-enum Tab: Hashable { case devices, share, transfers }
+enum Tab: Hashable { case devices, share, transfers, sync }
 
 struct RootView: View {
     @EnvironmentObject var model: AppModel
@@ -72,6 +113,7 @@ struct RootView: View {
                 } icon: { Image(systemName: "dot.radiowaves.left.and.right") }.tag(Tab.share)
                 Label("Transfers", systemImage: "arrow.up.arrow.down")
                     .badge(model.activeTransfers).tag(Tab.transfers)
+                Label("Sync", systemImage: "arrow.triangle.2.circlepath").tag(Tab.sync)
             }
             .navigationSplitViewColumnWidth(200)
         } detail: {
@@ -79,6 +121,7 @@ struct RootView: View {
             case .devices: DevicesView(onOpen: open)
             case .share: ShareView()
             case .transfers: TransfersView()
+            case .sync: SyncView()
             }
         }
         #else
@@ -95,6 +138,8 @@ struct RootView: View {
             NavigationStack { TransfersView() }
                 .tabItem { Label("Transfers", systemImage: "arrow.up.arrow.down") }
                 .badge(model.activeTransfers)
+            NavigationStack { SyncView() }
+                .tabItem { Label("Sync", systemImage: "arrow.triangle.2.circlepath") }
         }
         #endif
     }
@@ -142,7 +187,7 @@ struct DevicesView: View {
                             .background(Circle().fill(Color.accentColor.opacity(0.15)))
                         VStack(alignment: .leading, spacing: 2) {
                             Text(p.name).font(.headline)
-                            Text("\(p.platformLabel) · \(p.address)").font(.caption).foregroundStyle(.secondary)
+                            Text("\(p.platformLabel) · \(p.address)\(model.savedPeers[p.id] != nil ? " · trusted" : "")").font(.caption).foregroundStyle(.secondary)
                         }
                         Spacer()
                         if connecting == p.id { ProgressView().controlSize(.small) } else { Image(systemName: "chevron.right").foregroundStyle(.tertiary) }
@@ -151,7 +196,12 @@ struct DevicesView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .dropDestination(for: URL.self) { urls, _ in
+                    Task { await dropSend(urls, to: p) }
+                    return true
+                }
                 .contextMenu {
+                    if model.savedPeers[p.id] != nil { Button("Forget trust (ask for the PIN again)") { model.forgetSavedPeer(p.id) } }
                     if p.manual { Button("Forget", role: .destructive) { model.forgetManualPeer(p) } }
                 }
             }
@@ -198,35 +248,41 @@ struct DevicesView: View {
         }
     }
 
-    func connect(_ p: PeerInfo) async {
+    /// Signs in without a PIN where possible. Returns nil (after showing the PIN sheet or an alert) otherwise.
+    func signIn(_ p: PeerInfo) async -> PeerClient? {
         pinError = nil
-        if let saved = Settings.savedPins[p.id] {
-            connecting = p.id
-            defer { connecting = nil }
-            let c = PeerClient(peer: p, clientName: model.deviceName)
-            do {
-                try await c.login(pin: saved)
-                model.clients[p.id] = c
-                onOpen(p.id)
-                return
-            } catch let e as PeerError where e.status == 401 {
-                Settings.savedPins[p.id] = nil
-                pinError = "The saved PIN no longer works."
-            } catch {
-                pinError = "Could not reach \(p.name): \(error.localizedDescription)"
-            }
+        connecting = p.id
+        defer { connecting = nil }
+        do {
+            if let c = try await model.connectSilently(p) { return c }
+        } catch let e as PeerError where e.status == 495 {
+            alert = "\(p.name) is presenting a different identity than before. This happens if LocalFiles was reinstalled there, but it could also be another device pretending to be it. Right-click (or long-press) it and choose Forget trust to sign in again with the PIN."
+            return nil
+        } catch {
+            pinError = error.localizedDescription
         }
         pinFor = p
+        return nil
+    }
+
+    func connect(_ p: PeerInfo) async {
+        if let _ = await signIn(p) { onOpen(p.id) }
+    }
+
+    func dropSend(_ urls: [URL], to p: PeerInfo) async {
+        let c: PeerClient
+        if let existing = model.clients[p.id] { c = existing } else {
+            guard let fresh = await signIn(p) else { return }
+            c = fresh
+        }
+        if let err = await model.send(urls, to: c) { alert = err }
     }
 
     func login(_ p: PeerInfo, pin: String, remember: Bool) async {
         connecting = p.id
         defer { connecting = nil }
-        let c = PeerClient(peer: p, clientName: model.deviceName)
         do {
-            try await c.login(pin: pin)
-            if remember { Settings.savedPins[p.id] = pin }
-            model.clients[p.id] = c
+            _ = try await model.login(p, pin: pin, remember: remember)
             onOpen(p.id)
         } catch {
             pinError = error.localizedDescription
@@ -251,7 +307,7 @@ struct PinSheet: View {
                 .textFieldStyle(.roundedBorder)
                 .onSubmit { if !pin.isEmpty { done(pin, remember) } }
             if let error { Text(error).foregroundStyle(.red).font(.callout) }
-            Toggle("Remember on this device", isOn: $remember)
+            Toggle("Trust this device: \(peer.name) won't ask for the PIN again", isOn: $remember)
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }
@@ -316,15 +372,25 @@ struct ShareView: View {
                         }
                     }
                 }
-                Toggle("Let other devices send files here", isOn: Binding(get: { model.allowUploads }, set: model.setAllowUploads))
+                Toggle(isOn: Binding(get: { model.clipboardEnabled }, set: model.setClipboardEnabled)) {
+                    VStack(alignment: .leading) {
+                        Text("Share clipboard")
+                        Text("Devices signed in here can read and set this device's copied text.").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
             }
             Section {
                 ForEach(model.sharedFolders, id: \.self) { f in
-                    Label(f, systemImage: "folder").lineLimit(1).truncationMode(.middle)
+                    HStack {
+                        Label(f, systemImage: "folder").lineLimit(1).truncationMode(.middle)
+                        Spacer()
+                        Toggle("Read-only", isOn: Binding(get: { model.readOnlyFolders.contains(f) }, set: { model.setReadOnly(f, $0) }))
+                            .fixedSize()
+                    }
                     #if os(macOS)
-                        .contextMenu {
-                            Button("Stop sharing this folder") { model.setSharedFolders(model.sharedFolders.filter { $0 != f }) }
-                        }
+                    .contextMenu {
+                        Button("Stop sharing this folder") { model.setSharedFolders(model.sharedFolders.filter { $0 != f }) }
+                    }
                     #endif
                 }
                 #if os(macOS)
@@ -345,12 +411,29 @@ struct ShareView: View {
                 Text("Shared folders")
             } footer: {
                 #if os(macOS)
-                Text("Other devices can browse everything inside these folders.")
+                Text("Other devices can browse everything inside these folders, and nothing outside them. Read-only folders can be browsed and downloaded but not changed.")
                 #else
                 Text("iPhone apps can only share their own folder. Add files here, or put them in Files › On My iPhone › LocalFiles. Keep the app open while other devices use it.")
                 #endif
             }
             if let note { Section { Text(note).font(.callout) } }
+            Section {
+                if model.trusted.isEmpty { Text("None yet").foregroundStyle(.secondary) }
+                ForEach(model.trusted) { t in
+                    HStack {
+                        VStack(alignment: .leading) {
+                            Text(t.clientName)
+                            Text("Last seen \(t.lastSeen.formatted(date: .abbreviated, time: .shortened))").font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button("Remove", role: .destructive) { model.removeTrusted(t.clientId) }
+                    }
+                }
+            } header: {
+                Text("Trusted devices")
+            } footer: {
+                Text("These devices entered the PIN once and chose to be remembered. Remove one to make it ask for the PIN again.")
+            }
             Section("Connected devices") {
                 if model.connectedClients.isEmpty { Text("None yet").foregroundStyle(.secondary) }
                 ForEach(model.connectedClients, id: \.self) { Text($0) }
@@ -490,5 +573,116 @@ struct TransferRow: View {
         }
         .padding(.vertical, 4)
         .quickLookPreview($preview)
+    }
+}
+
+
+// MARK: - Send picker (Share menu, Services, Open With)
+
+struct SendPicker: View {
+    @EnvironmentObject var model: AppModel
+    @EnvironmentObject var discovery: Discovery
+    let urls: [URL]
+    @State private var pinFor: PeerInfo?
+    @State private var pinError: String?
+    @State private var busy: String?
+    @State private var message: String?
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(urls.count == 1 ? "Send \"\(urls[0].lastPathComponent)\" to:" : "Send \(urls.count) items to:").font(.headline)
+            if discovery.peers.isEmpty {
+                Text("Looking for devices… Turn on sharing on the other device.").foregroundStyle(.secondary)
+            }
+            ForEach(discovery.peers) { p in
+                Button { Task { await send(p) } } label: {
+                    HStack {
+                        Image(systemName: p.symbol)
+                        Text(p.name)
+                        Spacer()
+                        if busy == p.id { ProgressView().controlSize(.small) }
+                    }.contentShape(Rectangle())
+                }
+                .buttonStyle(.bordered)
+                .disabled(busy != nil)
+            }
+            if let message { Text(message).font(.callout).foregroundStyle(.red) }
+            HStack { Spacer(); Button("Cancel") { model.pendingSend = []; dismiss() } }
+        }
+        .padding(24)
+        .frame(minWidth: 340)
+        .sheet(item: $pinFor) { p in
+            PinSheet(peer: p, error: pinError) { pin, remember in
+                pinFor = nil
+                Task {
+                    do {
+                        let c = try await model.login(p, pin: pin, remember: remember)
+                        await finish(c)
+                    } catch { pinError = error.localizedDescription; pinFor = p }
+                }
+            }
+        }
+    }
+
+    func send(_ p: PeerInfo) async {
+        busy = p.id
+        defer { busy = nil }
+        do {
+            if let c = try await model.connectSilently(p) { await finish(c); return }
+        } catch { message = error.localizedDescription; return }
+        pinFor = p
+    }
+
+    func finish(_ c: PeerClient) async {
+        let list = urls
+        model.pendingSend = []
+        dismiss()
+        let scoped = list.map { $0.startAccessingSecurityScopedResource() }
+        defer { for (u, s) in zip(list, scoped) where s { u.stopAccessingSecurityScopedResource() } }
+        _ = await model.send(list, to: c)
+    }
+}
+
+// MARK: - Sync
+
+struct SyncView: View {
+    @EnvironmentObject var model: AppModel
+
+    var body: some View {
+        List {
+            Section {
+                if model.syncPairs.isEmpty {
+                    Text("No synced folders yet. Open a device, go to a folder and choose Sync this folder.").foregroundStyle(.secondary)
+                }
+                ForEach(model.syncPairs) { p in
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text("\(URL(fileURLWithPath: p.localPath).lastPathComponent)  ⇄  \(p.peerName)").font(.headline)
+                            Spacer()
+                            Toggle("On", isOn: Binding(get: { p.enabled }, set: { model.setSyncEnabled(p.id, $0) })).labelsHidden()
+                        }
+                        Text("\(p.localPath)  ⇄  \(p.rootName)/\(p.remotePath)").font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                        Text(p.enabled ? ((p.lastSync.map { "Last synced \($0.formatted(date: .omitted, time: .shortened)). " } ?? "") + (p.lastResult ?? "Waiting for first sync")) : "Paused")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    .contextMenu {
+                        #if os(macOS)
+                        Button("Show in Finder") { NSWorkspace.shared.open(URL(fileURLWithPath: p.localPath)) }
+                        #endif
+                        Button("Stop syncing", role: .destructive) { model.removeSyncPair(p.id) }
+                    }
+                    .swipeActions { Button("Stop", role: .destructive) { model.removeSyncPair(p.id) } }
+                }
+            } footer: {
+                Text("Changes go both ways every 30 seconds while both devices are on the network\(LFProtocol.platform == "ios" ? " and LocalFiles is open" : ""). If a file changed on both sides, both copies are kept. Stopping a sync deletes nothing.")
+            }
+        }
+        .navigationTitle("Folder sync")
+        .toolbar {
+            Button { Task { await model.syncAll() } } label: {
+                if model.syncing { ProgressView().controlSize(.small) } else { Label("Sync now", systemImage: "arrow.triangle.2.circlepath") }
+            }.disabled(model.syncing || model.syncPairs.isEmpty)
+        }
     }
 }

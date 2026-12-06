@@ -1,27 +1,53 @@
 import CryptoKit
 import Foundation
 import Network
+import QuickLookThumbnailing
+import ImageIO
+import UniformTypeIdentifiers
+#if os(macOS)
+import AppKit
+#endif
 
 struct SharedRoot: Hashable {
     let id: String
     let name: String
     let url: URL
+    var readOnly = false
 }
 
-/// Serves this device's shared folders to other LocalFiles devices.
+/// Serves this device's shared folders to other LocalFiles devices over TLS (docs/PROTOCOL.md).
 final class FileServer {
-    private struct Session { let clientName: String; let address: String }
+    private struct Session { let clientName: String; let address: String; let clientId: String; let viaDevice: Bool }
+
+    final class UploadSession {
+        let id: String, rootId: String, dir: URL, name: String, temp: URL, size: Int64
+        let mtime: Int64?, overwrite: Bool
+        var offset: Int64 = 0
+        var touched = Date()
+        var busy = false
+        init(id: String, rootId: String, dir: URL, name: String, temp: URL, size: Int64, mtime: Int64?, overwrite: Bool) {
+            self.id = id; self.rootId = rootId; self.dir = dir; self.name = name; self.temp = temp
+            self.size = size; self.mtime = mtime; self.overwrite = overwrite
+        }
+    }
+
+    static let smallUploadLimit: Int64 = 8 << 20
+    static let maxChunk: Int64 = 64 << 20
 
     let deviceId: String
+    let fingerprint: String
+    private let identity: SecIdentity
     private let lock = NSLock()
     private var _deviceName: String
     private var _pin: String
     private var _roots: [SharedRoot]
-    private var _allowUploads: Bool
+    private var _trusted: [TrustedDevice] = []
+    private var _clipboardEnabled = false
     private var nonces: [String: Date] = [:]
     private var sessions: [String: Session] = [:]
     private var failures: [String: Int] = [:]
     private var lockedUntil: [String: Date] = [:]
+    private var uploads: [String: UploadSession] = [:]
     private var listener: NWListener?
     private var connections: [ObjectIdentifier: HTTPConnection] = [:]
     private let queue = DispatchQueue(label: "localfiles.server")
@@ -30,17 +56,24 @@ final class FileServer {
     var onActivity: ((String) -> Void)?
     /// Called (on a background queue) when the listener's state changes.
     var onStateChange: ((Bool, String?) -> Void)?
+    /// Called (on a background queue) when the trusted-device list changes; save `trustedDevices`.
+    var onTrustedChange: (() -> Void)?
+    /// Clipboard sharing (section 11). Read returns nil when the clipboard can't be read right now.
+    var clipboardRead: (() -> String?)?
+    var clipboardWrite: ((String) -> Bool)?
+    var uploadTempDir = FileManager.default.temporaryDirectory.appendingPathComponent("LocalFiles-uploads", isDirectory: true)
     private(set) var port: UInt16 = 0
 
-    init(deviceId: String, deviceName: String, pin: String, roots: [SharedRoot], allowUploads: Bool) {
+    init(deviceId: String, deviceName: String, pin: String, roots: [SharedRoot], identity: SecIdentity, fingerprint: String) {
         self.deviceId = deviceId
+        self.identity = identity
+        self.fingerprint = fingerprint
         _deviceName = deviceName
         _pin = pin
         _roots = roots
-        _allowUploads = allowUploads
     }
 
-    private func locked<T>(_ f: () -> T) -> T { lock.lock(); defer { lock.unlock() }; return f() }
+    private func locked<T>(_ f: () throws -> T) rethrows -> T { lock.lock(); defer { lock.unlock() }; return try f() }
 
     var deviceName: String {
         get { locked { _deviceName } }
@@ -51,33 +84,56 @@ final class FileServer {
     }
     var pin: String {
         get { locked { _pin } }
-        set { locked { if newValue != _pin { _pin = newValue; sessions.removeAll() } } }
+        set { locked { if newValue != _pin { _pin = newValue; sessions = sessions.filter { $0.value.viaDevice } } } }
     }
     var roots: [SharedRoot] {
         get { locked { _roots } }
         set { locked { _roots = newValue } }
     }
-    var allowUploads: Bool {
-        get { locked { _allowUploads } }
-        set { locked { _allowUploads = newValue } }
+    var clipboardEnabled: Bool {
+        get { locked { _clipboardEnabled } }
+        set { locked { _clipboardEnabled = newValue } }
+    }
+    var trustedDevices: [TrustedDevice] {
+        get { locked { _trusted } }
+        set { locked { _trusted = newValue } }
     }
     var connectedClients: [String] {
         locked { Array(Set(sessions.values.map { "\($0.clientName) (\($0.address))" })).sorted() }
     }
 
+    func removeTrusted(_ clientId: String) {
+        locked {
+            _trusted.removeAll { $0.clientId == clientId }
+            sessions = sessions.filter { !($0.value.viaDevice && $0.value.clientId == clientId) }
+        }
+        onTrustedChange?()
+    }
+
     private func makeService() -> NWListener.Service {
         var txt = NWTXTRecord()
         txt["id"] = deviceId
+        txt["fp"] = fingerprint
+        txt["v"] = String(LFProtocol.version)
         let name = deviceName.replacingOccurrences(of: ".", with: " ")
         return NWListener.Service(name: name, type: LFProtocol.serviceType, domain: nil, txtRecord: txt)
     }
 
     // MARK: lifecycle
 
-    /// Starts listening (and announcing over Bonjour). Falls back to any free port if the default is taken.
+    /// Starts listening with TLS (and announcing over Bonjour). Falls back to any free port if the default is taken.
     func start(port: UInt16 = LFProtocol.defaultPort) {
         stop()
-        let params = NWParameters.tcp
+        let tls = NWProtocolTLS.Options()
+        guard let secId = sec_identity_create(identity) else {
+            onStateChange?(false, "Could not load this device's certificate")
+            return
+        }
+        sec_protocol_options_set_local_identity(tls.securityProtocolOptions, secId)
+        sec_protocol_options_set_min_tls_protocol_version(tls.securityProtocolOptions, .TLSv12)
+        let tcp = NWProtocolTCP.Options()
+        tcp.noDelay = true
+        let params = NWParameters(tls: tls, tcp: tcp)
         params.allowLocalEndpointReuse = true
         let l: NWListener
         do {
@@ -132,31 +188,51 @@ final class FileServer {
 
     private func log(_ m: String) { onActivity?(m) }
 
+    private var features: [String] { ["resume", "manifest", "delete", "clipboard", "thumb"] }
+
     // MARK: routing
 
     func route(_ req: HTTPRequest, body: Data) throws -> HTTPResponse {
         switch (req.method, req.path) {
         case ("GET", "/api/info"):
             return .json(200, ["app": LFProtocol.appId, "protocol": LFProtocol.version, "id": deviceId,
-                               "name": deviceName, "platform": LFProtocol.platform])
+                               "name": deviceName, "platform": LFProtocol.platform, "fingerprint": fingerprint,
+                               "features": features])
         case ("GET", "/api/challenge"):
-            return challenge()
+            return try challenge()
         case ("POST", "/api/auth"):
             return try auth(req, body: body)
+        case ("POST", "/api/auth/device"):
+            return try authDevice(req, body: body)
         default: break
         }
         let session = try authorize(req)
         switch (req.method, req.path) {
         case ("GET", "/api/roots"):
-            return .json(200, ["roots": roots.map { ["id": $0.id, "name": $0.name] }, "allowUploads": allowUploads])
+            return .json(200, ["roots": roots.map { ["id": $0.id, "name": $0.name, "readOnly": $0.readOnly] }, "clipboard": clipboardEnabled])
         case ("GET", "/api/list"):
             return try list(req)
         case ("GET", "/api/search"):
             return try search(req)
-        case ("GET", "/api/file"):
+        case ("GET", "/api/manifest"):
+            return try manifest(req)
+        case ("GET", "/api/file"), ("HEAD", "/api/file"):
             return try download(req, session)
+        case ("GET", "/api/thumb"):
+            return try thumb(req)
+        case ("POST", "/api/upload/start"):
+            return try uploadStart(body)
+        case ("GET", "/api/upload/status"):
+            guard let u = locked({ uploads[req.q("id")] }) else { throw HTTPError(404, "Upload not found") }
+            return .json(200, ["offset": u.offset, "size": u.size])
         case ("POST", "/api/mkdir"):
             return try mkdir(req)
+        case ("POST", "/api/delete"):
+            return try delete(req, session)
+        case ("GET", "/api/clipboard"):
+            return try clipboardGet()
+        case ("POST", "/api/clipboard"):
+            return try clipboardSet(body, session)
         case ("POST", "/api/logout"):
             locked { sessions = sessions.filter { $0.value.address != session.address || $0.value.clientName != session.clientName } }
             return .json(200, ["ok": true])
@@ -176,53 +252,117 @@ final class FileServer {
             .replacingOccurrences(of: "/", with: "_")
     }
 
-    static func pinProof(pin: String, nonce: String) -> String {
-        let mac = HMAC<SHA256>.authenticationCode(for: Data(nonce.utf8), using: SymmetricKey(data: Data(pin.utf8)))
+    static func hmacHex(key: String, _ msg: String) -> String {
+        let mac = HMAC<SHA256>.authenticationCode(for: Data(msg.utf8), using: SymmetricKey(data: Data(key.utf8)))
         return mac.map { String(format: "%02x", $0) }.joined()
     }
 
-    private func challenge() -> HTTPResponse {
+    static func pinProof(pin: String, nonce: String, fingerprint: String) -> String {
+        hmacHex(key: pin, "lf2|\(nonce)|\(fingerprint)")
+    }
+
+    static func deviceProof(deviceKey: String, nonce: String, fingerprint: String) -> String {
+        hmacHex(key: deviceKey, "lf2-device|\(nonce)|\(fingerprint)")
+    }
+
+    private static func sameText(_ a: String, _ b: String) -> Bool {
+        var diff = UInt8(a.utf8.count == b.utf8.count ? 0 : 1)
+        for (x, y) in zip(a.utf8, b.utf8) { diff |= x ^ y }
+        return diff == 0
+    }
+
+    private func challenge() throws -> HTTPResponse {
         let nonce = Self.randomToken(16)
-        locked {
+        try locked {
             let now = Date()
             nonces = nonces.filter { now.timeIntervalSince($0.value) < 120 }
+            if nonces.count > 10_000 { throw HTTPError(429, "Busy") }
             nonces[nonce] = now
         }
         return .json(200, ["nonce": nonce])
     }
 
-    private func auth(_ req: HTTPRequest, body: Data) throws -> HTTPResponse {
-        let ip = req.remoteHost
+    private func checkLockout(_ ip: String) throws {
         if let until = locked({ lockedUntil[ip] }), until > Date() {
             throw HTTPError(429, "Too many wrong PINs. Try again in \(Int(until.timeIntervalSinceNow) + 1) s.")
         }
-        let j = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] ?? [:]
+    }
+
+    private func fail(_ ip: String) {
+        locked {
+            let n = (failures[ip] ?? 0) + 1
+            failures[ip] = n
+            if n >= 5 { lockedUntil[ip] = Date().addingTimeInterval(min(3600, 30 * pow(2, Double(n - 5)))) }
+        }
+    }
+
+    private static func json(_ body: Data) -> [String: Any] {
+        (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] ?? [:]
+    }
+
+    private func auth(_ req: HTTPRequest, body: Data) throws -> HTTPResponse {
+        let ip = req.remoteHost
+        try checkLockout(ip)
+        let j = Self.json(body)
         let nonce = j["nonce"] as? String ?? ""
         let proof = j["proof"] as? String ?? ""
-        let clientName = (j["clientName"] as? String ?? "").trimmingCharacters(in: .whitespaces)
+        let clientName = String((j["clientName"] as? String ?? "").trimmingCharacters(in: .whitespaces).prefix(100))
+        let clientId = (j["clientId"] as? String ?? "").trimmingCharacters(in: .whitespaces)
         guard locked({ nonces.removeValue(forKey: nonce) }) != nil else {
             throw HTTPError(400, "Challenge expired, try again")
         }
-        let expected = Self.pinProof(pin: pin, nonce: nonce)
-        // Constant-time compare.
-        var diff = UInt8(proof.utf8.count == expected.utf8.count ? 0 : 1)
-        for (a, b) in zip(proof.utf8, expected.utf8) { diff |= a ^ b }
-        if diff != 0 {
-            locked {
-                let n = (failures[ip] ?? 0) + 1
-                failures[ip] = n
-                if n >= 5 { lockedUntil[ip] = Date().addingTimeInterval(Double(30 * (n - 4))) }
-            }
+        guard Self.sameText(proof, Self.pinProof(pin: pin, nonce: nonce, fingerprint: fingerprint)) else {
+            fail(ip)
             log("Wrong PIN from \(clientName.isEmpty ? ip : clientName)")
             throw HTTPError(401, "Wrong PIN")
         }
+        let name = clientName.isEmpty ? ip : clientName
+        var deviceKey: String?
+        if j["remember"] as? Bool == true && !clientId.isEmpty {
+            var b = [UInt8](repeating: 0, count: 32)
+            _ = SecRandomCopyBytes(kSecRandomDefault, b.count, &b)
+            let key = b.map { String(format: "%02x", $0) }.joined()
+            deviceKey = key
+            locked {
+                _trusted.removeAll { $0.clientId == clientId }
+                _trusted.append(TrustedDevice(clientId: clientId, clientName: name, deviceKey: key, addedAt: Date(), lastSeen: Date()))
+            }
+            onTrustedChange?()
+        }
         let token = Self.randomToken(32)
-        let s = Session(clientName: clientName.isEmpty ? ip : clientName, address: ip)
         locked {
             failures[ip] = nil
-            sessions[token] = s
+            sessions[token] = Session(clientName: name, address: ip, clientId: clientId, viaDevice: deviceKey != nil)
         }
-        log("\(s.clientName) connected")
+        log("\(name) connected")
+        var out: [String: Any] = ["token": token]
+        if let deviceKey { out["deviceKey"] = deviceKey }
+        return .json(200, out)
+    }
+
+    private func authDevice(_ req: HTTPRequest, body: Data) throws -> HTTPResponse {
+        let ip = req.remoteHost
+        try checkLockout(ip)
+        let j = Self.json(body)
+        let nonce = j["nonce"] as? String ?? ""
+        let proof = j["proof"] as? String ?? ""
+        let clientId = j["clientId"] as? String ?? ""
+        guard locked({ nonces.removeValue(forKey: nonce) }) != nil else {
+            throw HTTPError(400, "Challenge expired, try again")
+        }
+        guard let t = locked({ _trusted.first { $0.clientId == clientId } }),
+              Self.sameText(proof, Self.deviceProof(deviceKey: t.deviceKey, nonce: nonce, fingerprint: fingerprint)) else {
+            fail(ip)
+            throw HTTPError(401, "This device is not trusted any more. Enter the PIN.")
+        }
+        let token = Self.randomToken(32)
+        locked {
+            failures[ip] = nil
+            if let i = _trusted.firstIndex(where: { $0.clientId == clientId }) { _trusted[i].lastSeen = Date() }
+            sessions[token] = Session(clientName: t.clientName, address: ip, clientId: clientId, viaDevice: true)
+        }
+        onTrustedChange?()
+        log("\(t.clientName) connected")
         return .json(200, ["token": token])
     }
 
@@ -334,16 +474,118 @@ final class FileServer {
         return .json(200, ["results": results, "truncated": truncated])
     }
 
+    private static func checkWritable(_ r: SharedRoot) throws {
+        if r.readOnly { throw HTTPError(403, "This folder is read-only") }
+    }
+
+    private func manifest(_ req: HTTPRequest) throws -> HTTPResponse {
+        let r = try root(req)
+        let start = try resolve(r, req.q("path"))
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: start.path, isDirectory: &isDir), isDir.boolValue else {
+            throw HTTPError(404, "Not a folder")
+        }
+        var entries: [[String: Any]] = []
+        var truncated = false
+        var queue = [start]
+        while !queue.isEmpty && !truncated {
+            let dir = queue.removeFirst()
+            guard let items = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: Self.keys + [.isSymbolicLinkKey]) else { continue }
+            for u in items {
+                let name = u.lastPathComponent
+                if name.hasPrefix(".") || name == "node_modules" || name.hasSuffix(".lfpart") { continue }
+                let v = try? u.resourceValues(forKeys: [.isSymbolicLinkKey, .isDirectoryKey])
+                if v?.isSymbolicLink == true && v?.isDirectory != true {
+                    // a symlink: include files it points to inside the root, skip linked folders
+                    let real = u.resolvingSymlinksInPath()
+                    if (try? real.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true { continue }
+                }
+                guard let e = entry(r, u) else { continue }
+                entries.append(e)
+                if e["dir"] as? Bool == true && v?.isSymbolicLink != true { queue.append(u) }
+                if entries.count >= 100_000 { truncated = true; break }
+            }
+        }
+        return .json(200, ["entries": entries, "truncated": truncated])
+    }
+
+    static func etag(size: Int64, mtime: Date?) -> String {
+        "\"\(size)-\(Int64((mtime?.timeIntervalSince1970 ?? 0) * 1000))\""
+    }
+
+    private static let httpDate: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone(identifier: "GMT")
+        f.dateFormat = "EEE, dd MMM yyyy HH:mm:ss 'GMT'"
+        return f
+    }()
+
     private func download(_ req: HTTPRequest, _ s: Session) throws -> HTTPResponse {
         let r = try root(req)
         let url = try resolve(r, req.q("path"))
         let real = url.resolvingSymlinksInPath()
-        guard let v = try? real.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]), v.isRegularFile == true else {
+        guard let v = try? real.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey]), v.isRegularFile == true else {
             throw HTTPError(404, "Not a file")
         }
         guard FileManager.default.isReadableFile(atPath: real.path) else { throw HTTPError(403, "Permission denied") }
-        log("\(s.clientName) is downloading \(url.lastPathComponent)")
-        return .file(real, Int64(v.fileSize ?? 0), url.lastPathComponent)
+        let size = Int64(v.fileSize ?? 0)
+        let tag = Self.etag(size: size, mtime: v.contentModificationDate)
+        let name = url.lastPathComponent
+        var headers = [
+            "Content-Disposition": "attachment; filename*=UTF-8''\(name.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "file")",
+            "Accept-Ranges": "bytes",
+            "ETag": tag,
+        ]
+        if let m = v.contentModificationDate { headers["Last-Modified"] = Self.httpDate.string(from: m) }
+        var start: Int64 = 0, end = size - 1, status = 200
+        if let range = req.headers["range"], req.headers["if-range"].map({ $0 == tag }) ?? true,
+           range.hasPrefix("bytes="), !range.contains(",") {
+            let spec = range.dropFirst(6).trimmingCharacters(in: .whitespaces)
+            let parts = spec.split(separator: "-", omittingEmptySubsequences: false).map { $0.trimmingCharacters(in: .whitespaces) }
+            if parts.count == 2 {
+                var a: Int64?, b: Int64?
+                if parts[0].isEmpty, let n = Int64(parts[1]), n > 0 { a = max(0, size - n); b = size - 1 }
+                else if let x = Int64(parts[0]) { a = x; b = parts[1].isEmpty ? size - 1 : Int64(parts[1]).map { min($0, size - 1) } }
+                if let a, let b {
+                    if a >= size || b < a {
+                        return .json(416, ["error": "Range not satisfiable", "size": size], ["Content-Range": "bytes */\(size)"])
+                    }
+                    start = a; end = b; status = 206
+                    headers["Content-Range"] = "bytes \(a)-\(b)/\(size)"
+                }
+            }
+        }
+        if status == 200 && req.method == "GET" { log("\(s.clientName) is downloading \(name)") }
+        return .file(FileReply(url: real, offset: start, length: max(0, end - start + 1), status: status,
+                               type: MimeTypes.of(name), headers: headers, headOnly: req.method == "HEAD"))
+    }
+
+    private func thumb(_ req: HTTPRequest) throws -> HTTPResponse {
+        let r = try root(req)
+        let url = try resolve(r, req.q("path")).resolvingSymlinksInPath()
+        guard (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { throw HTTPError(404, "Not a file") }
+        let size = min(1024, max(16, Int(req.q("size")) ?? 256))
+        guard let jpeg = Self.thumbnail(url, size: size) else { throw HTTPError(415, "No preview for this file") }
+        return .data(200, "image/jpeg", jpeg)
+    }
+
+    /// A JPEG at most size×size from Quick Look (photos, videos, PDFs and more), or nil.
+    static func thumbnail(_ url: URL, size: Int) -> Data? {
+        let req = QLThumbnailGenerator.Request(fileAt: url, size: CGSize(width: size, height: size), scale: 1,
+                                               representationTypes: .thumbnail)
+        let sem = DispatchSemaphore(value: 0)
+        var image: CGImage?
+        QLThumbnailGenerator.shared.generateBestRepresentation(for: req) { rep, _ in
+            image = rep?.cgImage
+            sem.signal()
+        }
+        guard sem.wait(timeout: .now() + 15) == .success, let image else { return nil }
+        let out = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(out, UTType.jpeg.identifier as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImage(dest, image, [kCGImageDestinationLossyCompressionQuality: 0.82] as CFDictionary)
+        guard CGImageDestinationFinalize(dest) else { return nil }
+        return out as Data
     }
 
     private static func checkName(_ n: String) throws {
@@ -353,8 +595,8 @@ final class FileServer {
     }
 
     private func mkdir(_ req: HTTPRequest) throws -> HTTPResponse {
-        guard allowUploads else { throw HTTPError(403, "This device does not accept uploads") }
         let r = try root(req)
+        try Self.checkWritable(r)
         let name = req.q("name").trimmingCharacters(in: .whitespaces)
         try Self.checkName(name)
         let dir = try resolve(r, req.q("path"))
@@ -366,19 +608,61 @@ final class FileServer {
         return .json(200, ["path": rel(r, target)])
     }
 
+    private func delete(_ req: HTTPRequest, _ s: Session) throws -> HTTPResponse {
+        let r = try root(req)
+        try Self.checkWritable(r)
+        let relPath = req.q("path").trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard !relPath.isEmpty else { throw HTTPError(400, "Can't delete the shared folder itself") }
+        let url = try resolve(r, relPath)
+        guard url.standardizedFileURL.path != r.url.standardizedFileURL.path else { throw HTTPError(400, "Can't delete the shared folder itself") }
+        do {
+            #if os(macOS)
+            try FileManager.default.trashItem(at: url, resultingItemURL: nil)
+            #else
+            try FileManager.default.removeItem(at: url)
+            #endif
+        } catch {
+            do { try FileManager.default.removeItem(at: url) } catch { throw HTTPError(403, "Permission denied") }
+        }
+        log("\(s.clientName) deleted \(url.lastPathComponent)")
+        return .json(200, ["ok": true])
+    }
+
+    private func clipboardGet() throws -> HTTPResponse {
+        guard clipboardEnabled else { throw HTTPError(403, "Clipboard sharing is off on this device") }
+        guard let text = clipboardRead?() else {
+            throw HTTPError(409, LFProtocol.platform == "ios" ? "Open LocalFiles on the iPhone to use its clipboard" : "The clipboard can't be read right now")
+        }
+        return .json(200, ["text": text, "updatedAt": Int64(Date().timeIntervalSince1970 * 1000)])
+    }
+
+    private func clipboardSet(_ body: Data, _ s: Session) throws -> HTTPResponse {
+        guard clipboardEnabled else { throw HTTPError(403, "Clipboard sharing is off on this device") }
+        let text = Self.json(body)["text"] as? String ?? ""
+        guard text.utf8.count <= 1 << 20 else { throw HTTPError(413, "Too large") }
+        guard clipboardWrite?(text) == true else {
+            throw HTTPError(409, LFProtocol.platform == "ios" ? "Open LocalFiles on the iPhone to use its clipboard" : "The clipboard can't be changed right now")
+        }
+        log("\(s.clientName) sent you their clipboard")
+        return .json(200, ["ok": true])
+    }
+
+    // MARK: uploads
+
     struct UploadTarget {
         let root: SharedRoot
-        let final: URL
+        let dir: URL
+        let name: String
         let part: URL
         let expected: Int64
         let clientName: String
     }
 
-    /// Validates an upload before its body is read.
+    /// Validates a single-request upload before its body is read.
     func beginUpload(_ req: HTTPRequest) throws -> UploadTarget {
         let s = try authorize(req)
-        guard allowUploads else { throw HTTPError(403, "This device does not accept uploads") }
         let r = try root(req)
+        try Self.checkWritable(r)
         let name = req.q("name").trimmingCharacters(in: .whitespaces)
         try Self.checkName(name)
         let dir = try resolve(r, req.q("path"))
@@ -387,9 +671,9 @@ final class FileServer {
             throw HTTPError(404, "Folder not found")
         }
         guard FileManager.default.isWritableFile(atPath: dir.path) else { throw HTTPError(403, "Permission denied") }
-        let final = Self.freeName(dir, name)
-        let part = dir.appendingPathComponent(".\(final.lastPathComponent).localfiles-part")
-        return UploadTarget(root: r, final: final, part: part, expected: req.contentLength, clientName: s.clientName)
+        try? FileManager.default.createDirectory(at: uploadTempDir, withIntermediateDirectories: true)
+        let part = uploadTempDir.appendingPathComponent(Self.randomToken(12) + ".lfpart")
+        return UploadTarget(root: r, dir: dir, name: name, part: part, expected: req.contentLength, clientName: s.clientName)
     }
 
     func finishUpload(_ t: UploadTarget) -> HTTPResponse {
@@ -398,14 +682,117 @@ final class FileServer {
             try? FileManager.default.removeItem(at: t.part)
             return .json(400, ["error": "Upload incomplete"])
         }
-        // Pick the name again in case another upload took it meanwhile.
-        let final = Self.freeName(t.final.deletingLastPathComponent(), t.final.lastPathComponent)
-        do { try FileManager.default.moveItem(at: t.part, to: final) } catch {
+        do {
+            let final = try Self.moveIntoPlace(t.part, dir: t.dir, name: t.name, overwrite: false)
+            log("\(t.clientName) sent you \(final.lastPathComponent)")
+            return .json(200, ["name": final.lastPathComponent, "path": rel(t.root, final)])
+        } catch {
             try? FileManager.default.removeItem(at: t.part)
             return .json(500, ["error": "Could not save the file"])
         }
-        log("\(t.clientName) sent you \(final.lastPathComponent)")
-        return .json(200, ["name": final.lastPathComponent, "path": rel(t.root, final)])
+    }
+
+    private static let moveLock = NSLock()
+
+    static func moveIntoPlace(_ temp: URL, dir: URL, name: String, overwrite: Bool) throws -> URL {
+        moveLock.lock(); defer { moveLock.unlock() }
+        let target = overwrite ? dir.appendingPathComponent(name) : freeName(dir, name)
+        var isDir: ObjCBool = false
+        if FileManager.default.fileExists(atPath: target.path, isDirectory: &isDir) {
+            if isDir.boolValue { throw HTTPError(409, "A folder with that name exists") }
+            _ = try FileManager.default.replaceItemAt(target, withItemAt: temp)
+        } else {
+            try FileManager.default.moveItem(at: temp, to: target)
+        }
+        return target
+    }
+
+    private func uploadStart(_ body: Data) throws -> HTTPResponse {
+        let j = Self.json(body)
+        locked {
+            for (k, u) in uploads where Date().timeIntervalSince(u.touched) > 86400 {
+                uploads[k] = nil
+                try? FileManager.default.removeItem(at: u.temp)
+            }
+        }
+        guard let r = roots.first(where: { $0.id == (j["root"] as? String ?? "") }) else { throw HTTPError(404, "Shared folder not found") }
+        try Self.checkWritable(r)
+        let name = (j["name"] as? String ?? "").trimmingCharacters(in: .whitespaces)
+        try Self.checkName(name)
+        guard let size = (j["size"] as? NSNumber)?.int64Value, size >= 0 else { throw HTTPError(400, "size is required") }
+        let dir = try resolve(r, j["path"] as? String ?? "")
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: dir.path, isDirectory: &isDir), isDir.boolValue else {
+            throw HTTPError(404, "Folder not found")
+        }
+        try? FileManager.default.createDirectory(at: uploadTempDir, withIntermediateDirectories: true)
+        let id = Self.randomToken(18)
+        let u = UploadSession(id: id, rootId: r.id, dir: dir, name: name, temp: uploadTempDir.appendingPathComponent(id + ".lfpart"),
+                              size: size, mtime: (j["mtime"] as? NSNumber)?.int64Value, overwrite: j["overwrite"] as? Bool == true)
+        FileManager.default.createFile(atPath: u.temp.path, contents: nil)
+        if size == 0 {
+            let final = try finish(u)
+            return .json(200, ["id": id, "offset": 0, "done": true, "name": final.lastPathComponent, "path": rel(r, final)])
+        }
+        locked { uploads[id] = u }
+        return .json(200, ["id": id, "offset": 0])
+    }
+
+    private func finish(_ u: UploadSession) throws -> URL {
+        locked { uploads[u.id] = nil }
+        let final = try Self.moveIntoPlace(u.temp, dir: u.dir, name: u.name, overwrite: u.overwrite)
+        if let ms = u.mtime {
+            try? FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: Double(ms) / 1000)], ofItemAtPath: final.path)
+        }
+        return final
+    }
+
+    struct ChunkTarget {
+        let upload: UploadSession
+        let handle: FileHandle
+        let clientName: String
+    }
+
+    /// Validates a chunk before its body is read, and opens the temp file at the right offset.
+    func beginChunk(_ req: HTTPRequest) throws -> ChunkTarget {
+        let s = try authorize(req)
+        guard let u = locked({ uploads[req.q("id")] }) else { throw HTTPError(404, "Upload not found") }
+        guard let offset = Int64(req.q("offset")) else { throw HTTPError(400, "offset is required") }
+        guard req.contentLength <= Self.maxChunk else { throw HTTPError(413, "Chunk too large") }
+        try locked {
+            if u.busy { throw HTTPError(409, "Wrong offset", body: ["error": "Another chunk is being written", "offset": u.offset]) }
+            if offset != u.offset { throw HTTPError(409, "Wrong offset", body: ["error": "Wrong offset", "offset": u.offset]) }
+            if u.offset + req.contentLength > u.size { throw HTTPError(400, "More bytes than the file size") }
+            u.busy = true
+            u.touched = Date()
+        }
+        do {
+            let fh = try FileHandle(forWritingTo: u.temp)
+            try fh.truncate(atOffset: UInt64(u.offset))
+            try fh.seek(toOffset: UInt64(u.offset))
+            return ChunkTarget(upload: u, handle: fh, clientName: s.clientName)
+        } catch {
+            locked { u.busy = false }
+            throw HTTPError(500, "Could not write the file")
+        }
+    }
+
+    func finishChunk(_ t: ChunkTarget) -> HTTPResponse {
+        try? t.handle.close()
+        let u = t.upload
+        let size = (try? FileManager.default.attributesOfItem(atPath: u.temp.path)[.size] as? Int64) ?? u.offset
+        locked { u.offset = size; u.busy = false }
+        guard size == u.size else { return .json(200, ["offset": size, "done": false]) }
+        do {
+            let final = try finish(u)
+            log("\(t.clientName) sent you \(final.lastPathComponent)")
+            let r = roots.first { $0.id == u.rootId }
+            return .json(200, ["offset": size, "done": true, "name": final.lastPathComponent, "path": r.map { rel($0, final) } ?? final.lastPathComponent])
+        } catch let e as HTTPError {
+            return .json(e.status, ["error": e.message])
+        } catch {
+            return .json(500, ["error": "Could not save the file"])
+        }
     }
 
     /// "a.txt", then "a (1).txt", "a (2).txt", ... whichever doesn't exist yet.

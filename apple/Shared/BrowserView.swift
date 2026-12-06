@@ -5,6 +5,9 @@ import AppKit
 #endif
 import UniformTypeIdentifiers
 #if os(iOS)
+import UIKit
+#endif
+#if os(iOS)
 import PhotosUI
 #endif
 
@@ -14,7 +17,10 @@ struct BrowserView: View {
     let client: PeerClient
 
     @State private var roots: [RemoteRoot] = []
-    @State private var allowUploads = false
+    @State private var clipboard = false
+    @State private var preview: URL?
+    @State private var confirmDelete: [RemoteEntry] = []
+    private var writable: Bool { root.map { !$0.readOnly } ?? false }
     @State private var root: RemoteRoot?
     @State private var path = ""
     @State private var entries: [RemoteEntry] = []
@@ -33,7 +39,6 @@ struct BrowserView: View {
     #if os(iOS)
     @State private var photos: [PhotosPickerItem] = []
     @State private var showPhotos = false
-    @State private var preview: URL?
     #endif
 
     private var visible: [RemoteEntry] {
@@ -55,7 +60,7 @@ struct BrowserView: View {
         .toolbar { toolbar }
         .task { await loadRoots() }
         .dropDestination(for: URL.self) { urls, _ in
-            guard allowUploads, results == nil else { return false }
+            guard writable, results == nil else { return false }
             Task { await send(urls) }
             return true
         } isTargeted: { dropTargeted = $0 }
@@ -78,8 +83,14 @@ struct BrowserView: View {
         #if os(iOS)
         .photosPicker(isPresented: $showPhotos, selection: $photos, matching: .any(of: [.images, .videos]))
         .onChange(of: photos) { items in Task { await sendPhotos(items) } }
-        .quickLookPreview($preview)
         #endif
+        .quickLookPreview($preview)
+        .confirmationDialog(confirmDelete.count == 1 ? "Delete \"\(confirmDelete.first?.name ?? "")\" on \(client.peer.name)?" : "Delete \(confirmDelete.count) items on \(client.peer.name)?",
+                            isPresented: Binding(get: { !confirmDelete.isEmpty }, set: { if !$0 { confirmDelete = [] } }), titleVisibility: .visible) {
+            Button("Delete", role: .destructive) { let items = confirmDelete; Task { await delete(items) } }
+        } message: {
+            Text("It goes to that device's Trash or Recycle Bin where it has one.")
+        }
     }
 
     // MARK: pieces
@@ -145,13 +156,20 @@ struct BrowserView: View {
             }
             #if os(macOS)
             .contextMenu(forSelectionType: String.self) { ids in
+                if ids.count == 1, let id = ids.first, let e = visible.first(where: { $0.path == id }), !e.dir {
+                    Button("Open") { Task { await openFile(e) } }
+                }
                 Button("Download") { Task { await download(ids) } }
+                if writable {
+                    Divider()
+                    Button("Delete…", role: .destructive) { confirmDelete = visible.filter { ids.contains($0.path) } }
+                }
                 if results != nil, ids.count == 1, let id = ids.first, let e = visible.first(where: { $0.path == id }) {
                     Button("Show in folder") { Task { await open(e.parentPath) } }
                 }
             } primaryAction: { ids in
                 guard ids.count == 1, let id = ids.first, let e = visible.first(where: { $0.path == id }) else { return }
-                Task { e.dir ? await open(e.path) : await download([e.path]) }
+                Task { e.dir ? await open(e.path) : await openFile(e) }
             }
             #endif
             .refreshable { await open(path) }
@@ -160,7 +178,7 @@ struct BrowserView: View {
 
     private func row(_ e: RemoteEntry) -> some View {
         HStack(spacing: 10) {
-            Image(systemName: e.symbol).foregroundStyle(e.dir ? Color.yellow : Color.secondary).frame(width: 22)
+            ThumbView(client: client, root: root?.id ?? "", entry: e)
             VStack(alignment: .leading, spacing: 2) {
                 Text(e.name).lineLimit(1).truncationMode(.middle)
                 Text([e.dir ? "" : Fmt.bytes(e.size), Fmt.date(e.modified), results != nil ? (e.parentPath.isEmpty ? "/" : e.parentPath) : ""]
@@ -172,13 +190,14 @@ struct BrowserView: View {
             Menu {
                 Button(e.dir ? "Download folder" : "Download") { Task { await download([e.path]) } }
                 if results != nil { Button("Show in folder") { Task { await open(e.parentPath) } } }
+                if writable { Button("Delete…", role: .destructive) { confirmDelete = [e] } }
             } label: { Image(systemName: "ellipsis.circle").foregroundStyle(.secondary) }
             #endif
         }
         .contentShape(Rectangle())
         #if os(iOS)
         .onTapGesture {
-            if e.dir { Task { await open(e.path) } } else { Task { await download([e.path], preview: true) } }
+            if e.dir { Task { await open(e.path) } } else { Task { await openFile(e) } }
         }
         #endif
     }
@@ -198,9 +217,15 @@ struct BrowserView: View {
                 #endif
                 Button { newFolderName = ""; newFolder = true } label: { Label("New folder", systemImage: "folder.badge.plus") }
             } label: { Label("Send here", systemImage: "square.and.arrow.up") }
-                .disabled(!allowUploads || results != nil || root == nil)
+                .disabled(!writable || results != nil)
             Menu {
                 Toggle("Show hidden files", isOn: Binding(get: { showHidden }, set: { showHidden = $0; Settings.showHidden = $0 }))
+                Button { Task { await syncHere() } } label: { Label("Sync this folder…", systemImage: "arrow.triangle.2.circlepath") }
+                    .disabled(root == nil || results != nil)
+                Section("Clipboard") {
+                    Button("Copy their clipboard here") { Task { await getClipboard() } }.disabled(!clipboard)
+                    Button("Send my clipboard to them") { Task { await sendClipboard() } }.disabled(!clipboard)
+                }
                 #if os(iOS)
                 if !selection.isEmpty { Button("Download selected") { Task { await download(selection) } } }
                 #endif
@@ -218,7 +243,7 @@ struct BrowserView: View {
         do {
             let r = try await client.roots()
             roots = r.roots
-            allowUploads = r.allowUploads
+            clipboard = r.clipboard
             if roots.isEmpty {
                 error = "\(client.peer.name) isn't sharing any folders."
                 loading = false
@@ -246,7 +271,7 @@ struct BrowserView: View {
             query = ""
             selection = []
             status = "\(entries.filter(\.dir).count) folders, \(entries.filter { !$0.dir }.count) files"
-                + (allowUploads ? " · drop files here to send them" : " · this device doesn't accept files")
+                + (writable ? " · drop files here to send them" : " · this folder is read-only")
         } catch let e as PeerError where e.status == 403 {
             status = "No permission to open that folder."
         } catch {
@@ -300,8 +325,8 @@ struct BrowserView: View {
 
     func send(_ urls: [URL]) async {
         guard let root, !urls.isEmpty else { return }
-        guard allowUploads else {
-            status = "\(client.peer.name) doesn't accept files. Turn it on there under sharing."
+        guard writable else {
+            status = "\"\(root.name)\" is read-only on \(client.peer.name)."
             return
         }
         let target = path
@@ -329,6 +354,77 @@ struct BrowserView: View {
     }
     #endif
 
+    /// Downloads a copy to a temporary folder and shows it with Quick Look.
+    func openFile(_ e: RemoteEntry) async {
+        guard let root else { return }
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("preview-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        let dest = dir.appendingPathComponent(e.name)
+        status = "Opening \(e.name)…"
+        do {
+            try await client.download(root: root.id, path: e.path, to: dest) { done, total in
+                if total > 0 { Task { @MainActor in status = "Opening \(e.name)… \(Int(100 * done / max(total, 1)))%" } }
+            }
+            status = "Showing a copy of \(e.name). Use Download to keep it."
+            preview = dest
+        } catch {
+            status = "Could not open \(e.name): \(error.localizedDescription)"
+        }
+    }
+
+    func delete(_ items: [RemoteEntry]) async {
+        guard let root else { return }
+        confirmDelete = []
+        do {
+            for e in items { try await client.delete(root: root.id, path: e.path) }
+            status = "Deleted \(items.count == 1 ? items[0].name : "\(items.count) items")"
+        } catch {
+            status = "Could not delete: \(error.localizedDescription)"
+        }
+        if results != nil { results?.removeAll { x in items.contains(x) } } else { await open(path) }
+    }
+
+    func getClipboard() async {
+        do {
+            let text = try await client.clipboard()
+            if text.isEmpty { status = "\(client.peer.name)'s clipboard has no text."; return }
+            Clip.local = text
+            status = "Copied \(client.peer.name)'s clipboard here (\(text.count) characters)."
+        } catch { status = error.localizedDescription }
+    }
+
+    func sendClipboard() async {
+        guard let text = Clip.local, !text.isEmpty else { status = "Your clipboard has no text to send."; return }
+        do {
+            try await client.setClipboard(text)
+            status = "Sent your clipboard to \(client.peer.name)."
+        } catch { status = error.localizedDescription }
+    }
+
+    func syncHere() async {
+        guard let root else { return }
+        guard model.savedPeers[client.peer.id] != nil else {
+            status = "To sync, \(client.peer.name) must trust this device: go back, long-press or right-click it, choose Forget trust, then open it again and keep \"Trust this device\" on."
+            return
+        }
+        let label = path.isEmpty ? root.name : String(path.split(separator: "/").last ?? "")
+        #if os(macOS)
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.prompt = "Sync"
+        panel.message = "Choose the folder on this Mac to keep the same as \"\(label)\" on \(client.peer.name)"
+        guard panel.runModal() == .OK, let local = panel.url else { return }
+        #else
+        let local = Settings.documentsURL.appendingPathComponent("Synced", isDirectory: true).appendingPathComponent(label, isDirectory: true)
+        try? FileManager.default.createDirectory(at: local, withIntermediateDirectories: true)
+        #endif
+        if model.syncPairs.contains(where: { $0.localPath == local.path }) { status = "That folder is already being synced."; return }
+        model.addSyncPair(SyncPair(localPath: local.path, peerId: client.peer.id, peerName: client.peer.name,
+                                   root: root.id, rootName: root.name, remotePath: path))
+        status = "Syncing \"\(label)\" with \(local.path). See Sync for progress."
+    }
+
     func makeFolder() async {
         guard let root else { return }
         let n = newFolderName.trimmingCharacters(in: .whitespaces)
@@ -339,5 +435,44 @@ struct BrowserView: View {
         } catch {
             status = "Could not create the folder: \(error.localizedDescription)"
         }
+    }
+}
+
+
+/// A small thumbnail for photos, videos and PDFs (from the other device), or the file-type icon.
+struct ThumbView: View {
+    let client: PeerClient
+    let root: String
+    let entry: RemoteEntry
+    @State private var image: Image?
+
+    static let cache = NSCache<NSString, NSData>()
+
+    var body: some View {
+        Group {
+            if let image {
+                image.resizable().scaledToFill().frame(width: 32, height: 32).clipShape(RoundedRectangle(cornerRadius: 4))
+            } else {
+                Image(systemName: entry.symbol).foregroundStyle(entry.dir ? Color.yellow : Color.secondary).frame(width: 32, height: 32)
+            }
+        }
+        .task(id: entry.path) { await load() }
+    }
+
+    private func load() async {
+        guard !entry.dir, client.peer.has("thumb"),
+              MimeTypes.previewable.contains((entry.name as NSString).pathExtension.lowercased()) else { return }
+        let key = "\(client.peer.id)|\(root)|\(entry.path)|\(entry.mtime ?? 0)" as NSString
+        var data = Self.cache.object(forKey: key) as Data?
+        if data == nil {
+            data = await client.thumb(root: root, path: entry.path, size: 96)
+            if let data { Self.cache.setObject(data as NSData, forKey: key) }
+        }
+        guard let data else { return }
+        #if os(macOS)
+        if let img = NSImage(data: data) { image = Image(nsImage: img) }
+        #else
+        if let img = UIImage(data: data) { image = Image(uiImage: img) }
+        #endif
     }
 }
