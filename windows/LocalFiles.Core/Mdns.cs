@@ -136,18 +136,43 @@ public sealed class Mdns : IDisposable
         lock (_lock) { _myInstance = null; _myHost = null; }
     }
 
+    // Each interface gets an announcement carrying only its own address (RFC 6762 §6.2), so a
+    // device on the Wi-Fi never learns a VirtualBox/Hyper-V/WSL address it can't reach.
     void SendAnnouncement(uint ttl)
     {
-        var msg = BuildResponse(ttl);
-        if (msg != null) Send(msg);
+        var ifaces = LocalIPv4();
+        if (ifaces.Count == 0)
+        {
+            var msg = BuildResponse(ttl, []);
+            if (msg != null) SendOn(msg, IPAddress.Any);
+            return;
+        }
+        foreach (var a in ifaces)
+        {
+            var msg = BuildResponse(ttl, [a]);
+            if (msg != null) SendOn(msg, a);
+        }
     }
 
-    byte[]? BuildResponse(uint ttl)
+    /// The local addresses on the same subnet as `remote`, or all of them if none match.
+    public static List<IPAddress> AddressesFor(IPAddress remote)
+    {
+        var all = LocalIPv4WithMask();
+        var rb = remote.GetAddressBytes();
+        var same = all.Where(x =>
+        {
+            var ab = x.Ip.GetAddressBytes(); var mb = x.Mask.GetAddressBytes();
+            for (int i = 0; i < 4; i++) if ((ab[i] & mb[i]) != (rb[i] & mb[i])) return false;
+            return true;
+        }).Select(x => x.Ip).ToList();
+        return same.Count > 0 ? same : all.Select(x => x.Ip).ToList();
+    }
+
+    byte[]? BuildResponse(uint ttl, List<IPAddress> ips)
     {
         string? inst, host; int port; Dictionary<string, string> txt;
         lock (_lock) { inst = _myInstance; host = _myHost; port = _myPort; txt = _myTxt; }
         if (inst == null || host == null) return null;
-        var ips = LocalIPv4();
         var m = new DnsWriter();
         m.Header(0, 0x8400, 0, (ushort)(3 + ips.Count), 0, 0);
         m.Ptr(_serviceType, inst, ttl);
@@ -161,21 +186,22 @@ public sealed class Mdns : IDisposable
 
     void Send(byte[] data)
     {
-        var s = _socket;
-        if (s == null) return;
-        var target = new IPEndPoint(Group, MdnsPort);
         var ifaces = LocalIPv4();
         if (ifaces.Count == 0) ifaces = [IPAddress.Any];
-        foreach (var a in ifaces)
+        foreach (var a in ifaces) SendOn(data, a);
+    }
+
+    void SendOn(byte[] data, IPAddress iface)
+    {
+        var s = _socket;
+        if (s == null) return;
+        try
         {
-            try
-            {
-                if (!a.Equals(IPAddress.Any))
-                    s.SetSocketOption(SocketOptionLevel.IP, SocketOptionName.MulticastInterface, a.GetAddressBytes());
-                s.SendTo(data, target);
-            }
-            catch { /* interface went away, or no route: ignore */ }
+            if (!iface.Equals(IPAddress.Any))
+                s.SetSocketOption(SocketOptionLevel.IP, SocketOptionName.MulticastInterface, iface.GetAddressBytes());
+            s.SendTo(data, new IPEndPoint(Group, MdnsPort));
         }
+        catch { /* interface went away, or no route: ignore */ }
     }
 
     async Task ReceiveLoop(Socket s, CancellationToken ct)
@@ -219,16 +245,16 @@ public sealed class Mdns : IDisposable
         bool relevant = q.Questions.Any(x =>
             Eq(x.Name, _serviceType) || Eq(x.Name, inst) || Eq(x.Name, host!) || Eq(x.Name, "_services._dns-sd._udp.local"));
         if (!relevant) return;
-        var resp = BuildResponse(4500);
-        if (resp == null) return;
         if (from.Port != MdnsPort)
         {
-            // Legacy unicast query: reply directly.
+            // Legacy unicast query: reply directly, with the addresses on the asker's subnet.
+            var resp = BuildResponse(4500, AddressesFor(from.Address));
+            if (resp == null) return;
             try { _socket?.SendTo(resp, from); } catch { }
         }
         else
         {
-            Send(resp);
+            SendAnnouncement(4500);
         }
     }
 
@@ -302,9 +328,11 @@ public sealed class Mdns : IDisposable
         return r;
     }
 
-    public static List<IPAddress> LocalIPv4()
+    public static List<IPAddress> LocalIPv4() => LocalIPv4WithMask().Select(x => x.Ip).ToList();
+
+    public static List<(IPAddress Ip, IPAddress Mask)> LocalIPv4WithMask()
     {
-        var list = new List<IPAddress>();
+        var list = new List<(IPAddress Ip, IPAddress Mask)>();
         try
         {
             foreach (var ni in NetworkInterface.GetAllNetworkInterfaces())
@@ -319,14 +347,14 @@ public sealed class Mdns : IDisposable
                         if (ua.Address.AddressFamily != AddressFamily.InterNetwork) continue;
                         var b = ua.Address.GetAddressBytes();
                         if (b[0] == 169 && b[1] == 254) continue;
-                        list.Add(ua.Address);
+                        list.Add((ua.Address, ua.IPv4Mask ?? IPAddress.Parse("255.255.255.0")));
                     }
                 }
                 catch { }
             }
         }
         catch { }
-        return list.Distinct().ToList();
+        return list.DistinctBy(x => x.Ip).ToList();
     }
 }
 
