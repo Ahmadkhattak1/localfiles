@@ -205,7 +205,7 @@ class Transfers(private val st: AppState) {
                 }
                 tr.total = size
                 client.upload(root, dirPath, name, size, { off -> Storage.openAt(st.app, source, off) },
-                    progress = { d, total -> tr.progress(d, total) }, cancelled = { tr.cancelled })
+                    progress = PeerClient.Progress { d, total -> tr.progress(d, total) }, cancelled = { tr.cancelled })
             } finally {
                 temp?.delete()
             }
