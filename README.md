@@ -163,3 +163,14 @@ docs/       PROTOCOL.md: the wire protocol every app implements
 ```
 
 The first prototype (Flutter) is kept on the `flutter-prototype` branch for reference.
+
+## License
+
+LocalFiles is **source-available, not open source**. It's licensed under the
+[PolyForm Strict License 1.0.0](LICENSE).
+
+- You **can** download and use the apps for free for personal or other noncommercial purposes, and read
+  and inspect the code.
+- You **can't** use it commercially, redistribute it, or publish modified versions or new works based on it.
+
+Want to use it in a way the license doesn't allow? Get in touch via [ahmadyaseen.com](https://ahmadyaseen.com).
