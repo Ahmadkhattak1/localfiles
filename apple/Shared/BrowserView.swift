@@ -96,7 +96,13 @@ struct BrowserView: View {
         .photosPicker(isPresented: $showPhotos, selection: $photos, matching: .any(of: [.images, .videos]), preferredItemEncoding: .current)
         .onChange(of: photos) { items in Task { await sendPhotos(items) } }
         #endif
+        #if os(iOS)
+        .sheet(item: Binding(get: { preview.map(PreviewItem.init) }, set: { preview = $0?.url })) { item in
+            QuickLookSheet(url: item.url).ignoresSafeArea()
+        }
+        #else
         .quickLookPreview($preview)
+        #endif
         .confirmationDialog(confirmDelete.count == 1 ? "Delete \"\(confirmDelete.first?.name ?? "")\" on \(client.peer.name)?" : "Delete \(confirmDelete.count) items on \(client.peer.name)?",
                             isPresented: Binding(get: { !confirmDelete.isEmpty }, set: { if !$0 { confirmDelete = [] } }), titleVisibility: .visible) {
             Button("Delete", role: .destructive) { let items = confirmDelete; Task { await delete(items) } }

@@ -59,6 +59,12 @@ import app.localfiles.RootSetting
 import app.localfiles.Storage
 import kotlinx.coroutines.delay
 import java.io.File
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.round
 import java.util.UUID
 import android.media.ThumbnailUtils
 import android.util.Size
@@ -149,7 +155,35 @@ fun ShareScreen(modifier: Modifier) {
                 }
             }
         }
-        LazyVerticalGrid(GridCells.Adaptive(104.dp), contentPadding = PaddingValues(16.dp),
+        val grid = rememberLazyGridState()
+        // Press and hold a tile, then drag: every tile from there to your finger is selected
+        // (or unselected, if the first was already selected), like Google Photos.
+        val dragSelect = Modifier.pointerInput(files) {
+            var anchor: Int? = null
+            var base = emptySet<String>()
+            var adds = true
+            fun indexAt(p: Offset): Int? {
+                val hit = grid.layoutInfo.visibleItemsInfo.firstOrNull { IntRect(it.offset, it.size).contains(p.round()) } ?: return null
+                val key = hit.key as? String ?: return null
+                return files.indexOfFirst { it.path == key }.takeIf { it >= 0 }
+            }
+            detectDragGesturesAfterLongPress(
+                onDragStart = { p ->
+                    anchor = indexAt(p)
+                    anchor?.let { i -> base = selected.toSet(); adds = files[i].path !in base; if (adds) selected.add(files[i].path) else selected.remove(files[i].path) }
+                },
+                onDrag = { change, _ ->
+                    val a = anchor ?: return@detectDragGesturesAfterLongPress
+                    val b = indexAt(change.position) ?: return@detectDragGesturesAfterLongPress
+                    val run = files.subList(minOf(a, b), maxOf(a, b) + 1).map { it.path }.toSet()
+                    val next = if (adds) base + run else base - run
+                    selected.clear(); selected.addAll(files.map { it.path }.filter { it in next })
+                },
+                onDragEnd = { anchor = null },
+                onDragCancel = { anchor = null },
+            )
+        }
+        LazyVerticalGrid(GridCells.Adaptive(104.dp), modifier = dragSelect, state = grid, contentPadding = PaddingValues(16.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
 
             // Sharing on/off, with what other devices need
@@ -194,7 +228,7 @@ fun ShareScreen(modifier: Modifier) {
                 Row(Modifier.padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(if (files.isEmpty()) "Shared files" else "Shared files · ${files.size} · ${Format.bytes(files.sumOf { it.length() })}",
                         Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
-                    if (files.isNotEmpty() && selected.isEmpty()) Text("Tap to select", style = MaterialTheme.typography.labelMedium,
+                    if (files.isNotEmpty() && selected.isEmpty()) Text("Tap or hold and drag to select", style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }

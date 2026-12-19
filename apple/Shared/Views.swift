@@ -75,9 +75,9 @@ struct LocalFilesApp: App {
                     // On iPhone they join the shared files, like a shared drive.
                     model.requestedTab = .share
                     Task { _ = await model.importFiles([url], share: true) }
-                    return
-                    #endif
+                    #else
                     model.pendingSend = [url]
+                    #endif
                 }
                 .sheet(isPresented: Binding(get: { !model.pendingSend.isEmpty }, set: { if !$0 { model.cleanOutbox(model.pendingSend); model.pendingSend = [] } })) {
                     SendPicker(urls: model.pendingSend).environmentObject(model).environmentObject(model.discovery)
@@ -762,7 +762,13 @@ struct TransferRow: View {
             }
         }
         .padding(.vertical, 4)
+        #if os(iOS)
+        .sheet(item: Binding(get: { preview.map(PreviewItem.init) }, set: { preview = $0?.url })) { item in
+            QuickLookSheet(url: item.url).ignoresSafeArea()
+        }
+        #else
         .quickLookPreview($preview)
+        #endif
     }
 }
 

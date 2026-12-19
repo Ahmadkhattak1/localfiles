@@ -311,8 +311,12 @@ struct SharedFilesView: View {
     @State private var selecting = false
     @State private var selection = Set<String>()
     @State private var confirmRemove = false
-    @State private var showInfo = false
     @State private var note: String?
+    // Press, hold and drag across tiles to select (or unselect) a whole run, like Photos.
+    @State private var frames: [String: CGRect] = [:]
+    @State private var dragActive = false
+    @State private var dragBase: Set<String>?
+    @State private var dragAdds = true
 
     private var isTop: Bool { folder.standardizedFileURL.path == Settings.documentsURL.standardizedFileURL.path }
     private var totalSize: Int64 { items.reduce(0) { $0 + $1.size } }
@@ -347,20 +351,25 @@ struct SharedFilesView: View {
                     Text("\(items.count) item\(items.count == 1 ? "" : "s") · \(Fmt.bytes(totalSize))")
                         .font(.footnote).foregroundStyle(.secondary)
                     LazyVGrid(columns: columns, spacing: 4) {
-                        ForEach(items) { tile($0) }
+                        ForEach(items) { item in
+                            tile(item).background(GeometryReader { g in
+                                Color.clear.preference(key: TileFrames.self, value: [item.id: g.frame(in: .named("grid"))])
+                            })
+                        }
                     }
+                    .coordinateSpace(name: "grid")
+                    .onPreferenceChange(TileFrames.self) { frames = $0 }
+                    .simultaneousGesture(dragSelect, including: selecting ? .all : .subviews)
                 }
             }
             .padding(16)
         }
+        .scrollDisabled(dragActive)
         .navigationTitle(isTop ? "Shared files" : folder.lastPathComponent)
         .toolbar {
             ToolbarItemGroup(placement: .navigationBarTrailing) {
                 if !items.isEmpty {
                     Button(selecting ? "Done" : "Select") { selecting.toggle(); selection = [] }
-                }
-                if isTop && !selecting {
-                    NavigationLink { ShareView() } label: { Label("Settings", systemImage: "gearshape") }
                 }
             }
             ToolbarItemGroup(placement: .bottomBar) {
@@ -395,33 +404,68 @@ struct SharedFilesView: View {
             photos = []
             Task { _ = await model.importMedia(picked, share: true) }
         }
-        .quickLookPreview($preview)
+        .sheet(item: Binding(get: { preview.map(PreviewItem.init) }, set: { preview = $0?.url })) { item in
+            QuickLookSheet(url: item.url).ignoresSafeArea()
+        }
         .refreshable { await load() }
         .task(id: model.filesVersion) { await load() }
     }
 
-    /// One line: on or off, and the PIN. Details only when asked for.
+    /// Hold a tile for a moment, then drag: every tile between the first and the one under your finger
+    /// gets selected (or unselected, if the first one was already selected). Works in select mode.
+    private var dragSelect: some Gesture {
+        LongPressGesture(minimumDuration: 0.25)
+            .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .named("grid")))
+            .onChanged { value in
+                guard case let .second(true, drag) = value, let drag else { return }
+                guard let start = id(at: drag.startLocation) else { return }
+                if dragBase == nil {
+                    dragBase = selection
+                    dragAdds = !selection.contains(start)
+                    dragActive = true
+                }
+                guard let now = id(at: drag.location),
+                      let a = items.firstIndex(where: { $0.id == start }),
+                      let b = items.firstIndex(where: { $0.id == now }) else { return }
+                let run = Set(items[min(a, b)...max(a, b)].map(\.id))
+                selection = dragAdds ? dragBase!.union(run) : dragBase!.subtracting(run)
+            }
+            .onEnded { _ in
+                dragBase = nil
+                dragActive = false
+            }
+    }
+
+    private func id(at p: CGPoint) -> String? { frames.first { $0.value.contains(p) }?.key }
+
+    /// Sharing on/off and the PIN, always in view, with a clearly labelled way to the other settings.
     private var status: some View {
-        HStack(spacing: 8) {
-            Circle().fill(model.sharing ? Color.green : Color.orange).frame(width: 9, height: 9)
-            if model.sharing {
-                Text("Visible to your devices").font(.subheadline.weight(.semibold))
-                Text("PIN \(model.pin)").font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
-            } else {
-                Text("Sharing is off").font(.subheadline.weight(.semibold))
-            }
-            Spacer(minLength: 4)
-            if model.sharing {
-                Button { showInfo = true } label: { Image(systemName: "info.circle") }
-                    .popover(isPresented: $showInfo) {
-                        Text("Your devices see these files as \"\(model.deviceName)\". Keep LocalFiles open while one starts downloading; once files are moving they keep going if you lock your iPhone.")
-                            .padding().frame(maxWidth: 320).fixedSize(horizontal: false, vertical: true)
+        VStack(spacing: 0) {
+            Toggle(isOn: Binding(get: { model.sharing }, set: { $0 ? model.startSharing() : model.stopSharing() })) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Share this iPhone").font(.headline)
+                    if model.sharing {
+                        Text("Visible to your devices · PIN \(model.pin)").font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
+                    } else {
+                        Text("Off: your devices can't see this iPhone").font(.subheadline).foregroundStyle(.secondary)
                     }
-            } else {
-                Button("Turn on") { model.startSharing() }.buttonStyle(.borderedProminent).controlSize(.small)
+                }
             }
+            .tint(.green)
+            .padding(14)
+            Divider().padding(.leading, 14)
+            NavigationLink { ShareView() } label: {
+                HStack {
+                    Label("PIN, name, clipboard and more", systemImage: "gearshape")
+                    Spacer()
+                    Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+                }
+                .padding(14)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
         }
-        .lineLimit(1)
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.secondary.opacity(0.1)))
     }
 
     @ViewBuilder private func tile(_ item: LocalItem) -> some View {
@@ -451,14 +495,18 @@ struct SharedFilesView: View {
             }
         }
         .contextMenu {
-            if !item.isDir {
-                Button { preview = item.url } label: { Label("Preview", systemImage: "eye") }
-                ShareLink(item: item.url) { Label("Share…", systemImage: "square.and.arrow.up") }
-                if PhotoSaver.isMedia(item.url) {
-                    Button { Task { await saveToPhotos([item.url]) } } label: { Label("Save to Photos", systemImage: "photo.badge.arrow.down") }
+            // While selecting, holding a tile starts a drag-select instead.
+            if !selecting {
+                if !item.isDir {
+                    Button { preview = item.url } label: { Label("Preview", systemImage: "eye") }
+                    ShareLink(item: item.url) { Label("Share…", systemImage: "square.and.arrow.up") }
+                    if PhotoSaver.isMedia(item.url) {
+                        Button { Task { await saveToPhotos([item.url]) } } label: { Label("Save to Photos", systemImage: "photo.badge.arrow.down") }
+                    }
                 }
+                Button { selecting = true; selection = [item.id] } label: { Label("Select", systemImage: "checkmark.circle") }
+                Button(role: .destructive) { model.removeShared([item.url]) } label: { Label("Remove", systemImage: "trash") }
             }
-            Button(role: .destructive) { model.removeShared([item.url]) } label: { Label("Remove", systemImage: "trash") }
         }
     }
 
@@ -497,6 +545,39 @@ struct SharedFilesView: View {
         }
         // Newest first, folders last.
         return out.sorted { a, b in a.isDir != b.isDir ? !a.isDir : a.date > b.date }
+    }
+}
+
+struct TileFrames: PreferenceKey {
+    static var defaultValue: [String: CGRect] = [:]
+    static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) { value.merge(nextValue()) { $1 } }
+}
+
+struct PreviewItem: Identifiable { let url: URL; var id: String { url.path } }
+
+/// Quick Look in a sheet with a Done button (swipe down closes it too).
+struct QuickLookSheet: UIViewControllerRepresentable {
+    let url: URL
+    @Environment(\.dismiss) private var dismiss
+
+    func makeCoordinator() -> Coordinator { Coordinator(url: url) }
+
+    func makeUIViewController(context: Context) -> UINavigationController {
+        let ql = QLPreviewController()
+        ql.dataSource = context.coordinator
+        context.coordinator.close = { dismiss() }
+        ql.navigationItem.leftBarButtonItem = UIBarButtonItem(systemItem: .done, primaryAction: UIAction { _ in context.coordinator.close?() })
+        return UINavigationController(rootViewController: ql)
+    }
+
+    func updateUIViewController(_ nav: UINavigationController, context: Context) {}
+
+    final class Coordinator: NSObject, QLPreviewControllerDataSource {
+        let url: URL
+        var close: (() -> Void)?
+        init(url: URL) { self.url = url }
+        func numberOfPreviewItems(in controller: QLPreviewController) -> Int { 1 }
+        func previewController(_ controller: QLPreviewController, previewItemAt index: Int) -> QLPreviewItem { url as NSURL }
     }
 }
 
