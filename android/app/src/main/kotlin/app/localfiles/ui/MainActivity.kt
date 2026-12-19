@@ -68,9 +68,15 @@ class MainActivity : ComponentActivity() {
         LocalFilesApp.state.discovery.start()
     }
 
+    companion object {
+        /** Opens a tab of the home screen (from a notification). */
+        const val EXTRA_TAB = "tab"
+    }
+
     /** "Share › LocalFiles" from another app: remember the files and let the user pick a device and folder. */
     private fun handleShare(intent: Intent?) {
         intent ?: return
+        if (intent.hasExtra(EXTRA_TAB)) { Nav.home(intent.getIntExtra(EXTRA_TAB, 0)); intent.removeExtra(EXTRA_TAB); return }
         val uris: List<Uri> = when (intent.action) {
             Intent.ACTION_SEND -> listOfNotNull(
                 if (Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
@@ -81,8 +87,9 @@ class MainActivity : ComponentActivity() {
             else -> return
         }
         if (uris.isEmpty()) return
-        LocalFilesApp.state.pendingShare = uris
-        if (Nav.top !is Route.Browse) Nav.home(0)
+        // "Share › LocalFiles": add to this phone's shared files, which every device can open.
+        LocalFilesApp.state.addToShared(uris)
+        Nav.home(3)
     }
 }
 

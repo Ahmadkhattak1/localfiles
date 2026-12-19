@@ -53,6 +53,9 @@ struct FileReply {
     var type: String
     var headers: [String: String]
     var headOnly: Bool
+    /// Counts the bytes sent, so the app can show who is downloading what.
+    var track: Track?
+    struct Track { let key: String; let name: String; let clientName: String; let size: Int64 }
 }
 
 /// What a route handler wants to send back.
@@ -270,18 +273,29 @@ final class HTTPConnection {
             do { try fh.seek(toOffset: UInt64(f.offset)) } catch { try? fh.close(); return close() }
             conn.send(content: h, completion: .contentProcessed { _ in })
             var left = f.length
+            let track = f.track
+            let srv = server
+            if let t = track { srv?.serveBegan(t.key, name: t.name, clientName: t.clientName, size: t.size) }
+            var ended = false
+            func end() {
+                guard !ended else { return }
+                ended = true
+                try? fh.close()
+                if let t = track { srv?.serveEnded(t.key) }
+            }
             func next() {
                 if left == 0 {
-                    try? fh.close()
+                    end()
                     return keepAlive ? self.readHead() : self.close()
                 }
                 let chunk: Data
-                do { chunk = try fh.read(upToCount: Int(min(256 * 1024, left))) ?? Data() } catch { try? fh.close(); return self.close() }
-                if chunk.isEmpty { try? fh.close(); return self.close() } // file shrank: we promised more bytes
+                do { chunk = try fh.read(upToCount: Int(min(256 * 1024, left))) ?? Data() } catch { end(); return self.close() }
+                if chunk.isEmpty { end(); return self.close() } // file shrank: we promised more bytes
                 left -= Int64(chunk.count)
                 conn.send(content: chunk, completion: .contentProcessed { [weak self] err in
-                    guard let self else { try? fh.close(); return }
-                    if err != nil { try? fh.close(); return self.close() }
+                    if err == nil, let t = track { srv?.serveSent(t.key, chunk.count) }
+                    guard let self else { end(); return }
+                    if err != nil { end(); return self.close() }
                     next()
                 })
             }

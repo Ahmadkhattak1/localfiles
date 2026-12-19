@@ -56,23 +56,14 @@ public partial class MainWindow : Window
         SyncNowButton.Content = S.Syncing ? "Syncing…" : "Sync now";
         var clients = S.ConnectedClients;
         ClientList.ItemsSource = clients.Count == 0 ? new[] { "Nobody right now" } : clients;
-        PeerList.Items.Refresh(); // re-evaluates the "Connected" badges
+        // Connected devices first, then the rest by name; rebuilding also re-evaluates the status lines.
+        PeerList.ItemsSource = S.Peers
+            .OrderBy(p => S.IsConnectedTo(p.Id) || S.IsConnectedFrom(p.Id) ? 0 : 1)
+            .ThenBy(p => p.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
         var incoming = S.IncomingOnly;
         IncomingCard.Visibility = incoming.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-        IncomingText.Text = string.Join(", ", incoming.Select(c => $"{c.Name} ({c.Address})"));
+        IncomingText.Text = string.Join("\n", incoming.Select(c => $"↙  {c.Name} · {c.Address}"));
         if (S.Peers.Count == 0 && incoming.Count > 0) NoDevices.Visibility = Visibility.Collapsed;
-        var lines = new List<string>();
-        foreach (var p in S.Peers)
-        {
-            bool to = S.IsConnectedTo(p.Id), from = S.IsConnectedFrom(p.Id);
-            if (to && from) lines.Add($"{p.Name}  ⇄  this PC");
-            else if (to) lines.Add($"This PC  →  {p.Name}");
-            else if (from) lines.Add($"{p.Name}  →  this PC");
-        }
-        lines.AddRange(incoming.Select(c => $"{c.Name}  →  this PC"));
-        if (lines.Count > 0 && S.Settings.ClipboardEnabled && S.ClipboardTargets > 0) lines.Add("Clipboard is shared: copy on one, paste on the other.");
-        ConnectedCard.Visibility = lines.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-        ConnectedText.Text = string.Join("\n", lines);
         FirewallCard.Visibility = S.Sharing && !Firewall.IsAllowed() ? Visibility.Visible : Visibility.Collapsed;
         var targets = S.ClipboardTargets;
         ClipboardHint.Text = !S.Settings.ClipboardEnabled ? "Turn it on here and on your other devices."

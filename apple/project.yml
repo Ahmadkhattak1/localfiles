@@ -76,6 +76,12 @@ targets:
     sources:
       - path: Shared
       - path: Resources
+    dependencies:
+      - target: LocalFiles-Share
+    entitlements:
+      path: iOS/LocalFiles.entitlements
+      properties:
+        com.apple.security.application-groups: [group.com.ahmadkhattak.localfiles]
     settings:
       base:
         PRODUCT_NAME: LocalFiles
@@ -102,7 +108,44 @@ targets:
             LSHandlerRank: Alternate
             LSItemContentTypes: [public.item, public.content, public.data]
         LSSupportsOpeningDocumentsInPlace: true
-        NSPhotoLibraryUsageDescription: Pick photos and videos to send to your other devices.
+        NSPhotoLibraryUsageDescription: Pick photos and videos to share with your other devices.
+        NSPhotoLibraryAddUsageDescription: Photos and videos your other devices send to this iPhone are saved to your library.
+        # Transfers keep going with the screen locked (iOS 26 continued-processing tasks).
+        BGTaskSchedulerPermittedIdentifiers: ["$(PRODUCT_BUNDLE_IDENTIFIER).work.*"]
+        UIBackgroundModes: [processing]
+        # The share extension opens the app with localfiles://share-inbox after saving files.
+        CFBundleURLTypes:
+          - CFBundleURLName: com.ahmadkhattak.localfiles
+            CFBundleURLSchemes: [localfiles]
+
+  # "Share › LocalFiles" in Photos and other apps: adds the items to the iPhone's shared files.
+  LocalFiles-Share:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: ShareExtension
+    settings:
+      base:
+        PRODUCT_NAME: LocalFiles-Share
+        PRODUCT_BUNDLE_IDENTIFIER: com.ahmadkhattak.localfiles.share
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SKIP_INSTALL: YES
+    entitlements:
+      path: ShareExtensionSupport/LocalFiles-Share.entitlements
+      properties:
+        com.apple.security.application-groups: [group.com.ahmadkhattak.localfiles]
+    info:
+      path: ShareExtensionSupport/Info.plist
+      properties:
+        CFBundleDisplayName: LocalFiles
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.share-services
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).ShareViewController
+          NSExtensionAttributes:
+            NSExtensionActivationRule:
+              NSExtensionActivationSupportsImageWithMaxCount: 500
+              NSExtensionActivationSupportsMovieWithMaxCount: 500
+              NSExtensionActivationSupportsFileWithMaxCount: 500
 
   LocalFilesTests:
     type: bundle.unit-test
@@ -110,7 +153,7 @@ targets:
     sources:
       - path: Tests
       - path: Shared
-        excludes: [Views.swift, BrowserView.swift]
+        excludes: [Views.swift, BrowserView.swift, MobileViews.swift]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.ahmadkhattak.localfiles.tests

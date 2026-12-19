@@ -109,6 +109,14 @@ class Transfers(private val st: AppState) {
 
     fun clearFinished() { list.removeAll { it.finished }; recount() }
 
+    /** Another device sent a file to this phone: show it in the list as done. */
+    fun addReceived(name: String, peerName: String, where: String, size: Long) {
+        val t = Transfer(nextId++, upload = false, name = name, peerName = peerName, where = where)
+        t.done = size; t.total = size
+        t.state = Transfer.State.Done
+        list.add(0, t)
+    }
+
     fun open(t: Transfer) {
         val uri = t.result ?: return
         val i = Intent(Intent.ACTION_VIEW).setDataAndType(uri, Storage.mime(t.name))

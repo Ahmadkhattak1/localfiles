@@ -77,6 +77,31 @@ object Storage {
         return result
     }
 
+    /** True for photos and videos the Gallery can show. */
+    fun isMedia(name: String): Boolean = mime(name).let { it.startsWith("image/") || it.startsWith("video/") }
+
+    /** Copies a photo or video into Pictures/LocalFiles or Movies/LocalFiles, so the Gallery and other apps see it. */
+    fun publishToGallery(ctx: Context, file: File): Uri {
+        val cr = ctx.contentResolver
+        val type = mime(file.name)
+        val video = type.startsWith("video/")
+        val collection = if (video) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, file.name)
+            put(MediaStore.MediaColumns.MIME_TYPE, type)
+            put(MediaStore.MediaColumns.RELATIVE_PATH, (if (video) Environment.DIRECTORY_MOVIES else Environment.DIRECTORY_PICTURES) + "/LocalFiles")
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+        val uri = cr.insert(collection, values) ?: throw IOException("Could not save to the Gallery")
+        try {
+            cr.openOutputStream(uri)!!.use { out -> file.inputStream().use { it.copyTo(out, 256 * 1024) } }
+            cr.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
+        } catch (e: Exception) {
+            cr.delete(uri, null, null); throw e
+        }
+        return uri
+    }
+
     /** Copies a finished file into Downloads/LocalFiles/[subdir] through MediaStore (no storage permission needed). */
     fun publishToDownloads(ctx: Context, temp: File, subdir: String, name: String): Uri {
         val cr = ctx.contentResolver

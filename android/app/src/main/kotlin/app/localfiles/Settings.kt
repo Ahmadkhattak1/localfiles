@@ -48,6 +48,11 @@ class Settings(ctx: Context) {
         get() = p.getBoolean("sharing", false)
         set(v) = p.edit().putBoolean("sharing", v).apply()
 
+    /** Also put photos and videos other devices send here into the Gallery. */
+    var saveToGallery: Boolean
+        get() = p.getBoolean("saveToGallery", true)
+        set(v) = p.edit().putBoolean("saveToGallery", v).apply()
+
     var clipboardShare: Boolean
         get() = p.getBoolean("clipboard", false)
         set(v) = p.edit().putBoolean("clipboard", v).apply()

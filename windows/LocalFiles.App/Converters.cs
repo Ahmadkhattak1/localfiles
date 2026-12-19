@@ -31,9 +31,9 @@ public sealed class PeerStatusConverter : IValueConverter
         bool to = App.State.IsConnectedTo(peer.Id), from = App.State.IsConnectedFrom(peer.Id);
         return (to, from) switch
         {
-            (true, true) => "● Connected both ways",
-            (true, false) => "● Connected",
-            (false, true) => "● Connected to this PC",
+            (true, true) => "⇄  Connected both ways",
+            (true, false) => "✓  Connected",
+            (false, true) => "↙  Connected to this PC",
             _ => "",
         };
     }

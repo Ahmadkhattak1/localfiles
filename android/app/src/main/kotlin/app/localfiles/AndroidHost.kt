@@ -103,4 +103,17 @@ class AndroidHost(private val state: AppState) : ServerHost {
     override fun activity(message: String) {
         main.post { state.log(message) }
     }
+
+    override fun received(clientName: String, file: File) {
+        val where = state.sharedRoots().firstOrNull { file.absolutePath.startsWith(it.dir.absolutePath) }
+            ?.let { r -> (r.name + file.parentFile!!.absolutePath.removePrefix(r.dir.absolutePath)) }
+            ?: file.parent.orEmpty()
+        val size = file.length()
+        main.post {
+            state.transfers.addReceived(file.name, clientName, where, size)
+            LocalFilesService.received(state.app, clientName, file.name, where)
+            if (state.settings.saveToGallery && Storage.isMedia(file.name)) state.saveToGallery(listOf(file), quiet = true)
+            if (file.parentFile?.absolutePath == state.sharedDir.absolutePath) { state.recentlyAdded += file.path; state.sharedVersion++ }
+        }
+    }
 }

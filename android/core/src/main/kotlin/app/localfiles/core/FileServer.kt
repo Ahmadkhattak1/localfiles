@@ -23,6 +23,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 import javax.net.ssl.SSLServerSocket
 import javax.net.ssl.SSLSocket
 
+data class ConnectedClient(val id: String?, val name: String, val address: String)
+
 data class SharedRoot(val id: String, val name: String, val dir: File, val readOnly: Boolean = false)
 
 data class TrustedDevice(val clientId: String, val clientName: String, val deviceKey: String, val addedAt: Long, val lastSeen: Long) {
@@ -43,6 +45,8 @@ interface ServerHost {
     fun trash(file: File): Boolean = file.deleteRecursively()
     fun trustedDevicesChanged(devices: List<TrustedDevice>) {}
     fun activity(message: String) {}
+    /** Another device sent [file] here; it is saved. */
+    fun received(clientName: String, file: File) {}
 }
 
 /** Serves this device's shared folders to other LocalFiles devices, over TLS (protocol v2). */
@@ -94,6 +98,8 @@ class FileServer(
     val connectedClients: List<String> get() = recent().map { "${it.clientName} (${it.address})" }.distinct()
     /** Device ids of those clients, so the UI can show "Connected to this device". */
     val connectedClientIds: Set<String> get() = recent().mapNotNull { it.clientId }.toSet()
+    /** Devices signed in here recently, one entry per device. */
+    val connectedList: List<ConnectedClient> get() = recent().map { ConnectedClient(it.clientId, it.clientName, it.address) }.distinctBy { it.id ?: "${it.name}@${it.address}" }
 
     fun removeTrusted(clientId: String) {
         trustedDevices.remove(clientId)
@@ -510,6 +516,7 @@ class FileServer(
             if (temp.length() != req.contentLength) throw HttpError(400, "Upload incomplete")
             val target = place(temp, dir, name, overwrite = false, mtime = null)
             log("${session.clientName} sent you ${target.name}")
+            runCatching { host.received(session.clientName, target) }
             return json(out, req, mapOf("name" to target.name, "path" to relOf(r, target)))
         } finally {
             temp.delete()
@@ -564,6 +571,7 @@ class FileServer(
             val dir = resolve(s.root, s.dirRel)
             val target = place(s.temp, dir, s.name, s.overwrite, s.mtime)
             log("${session.clientName} sent you ${target.name}")
+            runCatching { host.received(session.clientName, target) }
             return json(out, req, mapOf("offset" to s.offset, "done" to true, "name" to target.name, "path" to relOf(s.root, target)))
         }
     }

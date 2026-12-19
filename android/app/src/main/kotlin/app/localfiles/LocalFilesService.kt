@@ -90,6 +90,38 @@ class LocalFilesService : Service() {
                 .build()
         }
 
+        private const val RECEIVED_CHANNEL = "received"
+        private const val RECEIVED_ID = 2
+        private val arrived = mutableListOf<String>()
+        private var arrivedFrom = ""
+        private var arrivedAt = 0L
+
+        /** Tells the person that another device sent files here, and where they are. */
+        fun received(ctx: Context, from: String, name: String, where: String) {
+            val nm = ctx.getSystemService(NotificationManager::class.java)
+            if (nm.getNotificationChannel(RECEIVED_CHANNEL) == null) {
+                nm.createNotificationChannel(NotificationChannel(RECEIVED_CHANNEL, "Files received", NotificationManager.IMPORTANCE_DEFAULT).apply {
+                    description = "When another device sends files to this phone"
+                })
+            }
+            val now = System.currentTimeMillis()
+            if (from != arrivedFrom || now - arrivedAt > 120_000) { arrived.clear(); arrivedFrom = from }
+            arrivedAt = now
+            arrived += name
+            val title = if (arrived.size == 1) "$from sent you $name" else "$from sent you ${arrived.size} files"
+            val open = PendingIntent.getActivity(ctx, 1, Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                .putExtra(MainActivity.EXTRA_TAB, 1), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+            val n = Notification.Builder(ctx, RECEIVED_CHANNEL)
+                .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                .setContentTitle(title)
+                .setContentText("Saved in $where")
+                .setContentIntent(open)
+                .setAutoCancel(true)
+                .setOnlyAlertOnce(true)
+                .build()
+            runCatching { nm.notify(RECEIVED_ID, n) }
+        }
+
         /** Updates the notification text. */
         fun refresh(ctx: Context) {
             channel(ctx)

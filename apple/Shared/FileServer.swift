@@ -19,6 +19,17 @@ struct SharedRoot: Hashable {
 final class FileServer {
     private struct Session { let clientName: String; let address: String; let clientId: String; let viaDevice: Bool; var lastSeen = Date() }
     struct ActiveClient: Hashable { let clientId: String; let name: String; let address: String }
+    /// A file another device is downloading from here (all its parallel range requests together).
+    struct Outgoing: Hashable {
+        let key: String
+        let name: String
+        let clientName: String
+        let size: Int64
+        var sent: Int64 = 0
+        var streams = 0
+        var updated = Date()
+        var finished: Bool { streams == 0 && sent >= size }
+    }
 
     final class UploadSession {
         let id: String, rootId: String, dir: URL, name: String, temp: URL, size: Int64
@@ -26,6 +37,7 @@ final class FileServer {
         var offset: Int64 = 0
         var touched = Date()
         var busy = false
+        var clientName = ""
         init(id: String, rootId: String, dir: URL, name: String, temp: URL, size: Int64, mtime: Int64?, overwrite: Bool) {
             self.id = id; self.rootId = rootId; self.dir = dir; self.name = name; self.temp = temp
             self.size = size; self.mtime = mtime; self.overwrite = overwrite
@@ -49,12 +61,15 @@ final class FileServer {
     private var failures: [String: Int] = [:]
     private var lockedUntil: [String: Date] = [:]
     private var uploads: [String: UploadSession] = [:]
+    private var outgoing: [String: Outgoing] = [:]
     private var listener: NWListener?
     private var connections: [ObjectIdentifier: HTTPConnection] = [:]
     private let queue = DispatchQueue(label: "localfiles.server")
 
     /// Called (on a background queue) with things the host may want to show.
     var onActivity: ((String) -> Void)?
+    /// Called (on a background queue) with each file another device sent here, after it is saved.
+    var onReceived: ((_ clientName: String, _ file: URL) -> Void)?
     /// Called (on a background queue) when the listener's state changes.
     var onStateChange: ((Bool, String?) -> Void)?
     /// Called (on a background queue) when the trusted-device list changes; save `trustedDevices`.
@@ -114,6 +129,62 @@ final class FileServer {
     }
 
     var connectedClients: [String] { activeClients().map { "\($0.name) (\($0.address))" } }
+
+    // MARK: files being downloaded from here
+
+    /// What other devices are downloading from here now, and what they finished in the last few minutes.
+    func outgoingSnapshot() -> [Outgoing] {
+        locked {
+            let old = Date().addingTimeInterval(-600)
+            outgoing = outgoing.filter { $0.value.streams > 0 || $0.value.updated > old }
+            return Array(outgoing.values)
+        }
+    }
+
+    /// Whether another device is downloading from here right now.
+    var serving: Bool { locked { outgoing.values.contains { $0.streams > 0 } } }
+
+    /// A file another device is sending here (resumable uploads), for the Transfers list.
+    struct Incoming { let id: String; let name: String; let clientName: String; let size: Int64; let offset: Int64; let active: Bool }
+
+    func incomingSnapshot() -> [Incoming] {
+        locked {
+            uploads.values.map { u in
+                Incoming(id: u.id, name: u.name, clientName: u.clientName, size: u.size, offset: u.offset,
+                         active: u.busy || Date().timeIntervalSince(u.touched) < 30)
+            }
+        }
+    }
+
+    func serveBegan(_ key: String, name: String, clientName: String, size: Int64) {
+        locked {
+            if var o = outgoing[key], !(o.streams == 0 && o.sent >= o.size) {
+                o.streams += 1
+                o.updated = Date()
+                outgoing[key] = o
+            } else {
+                outgoing[key] = Outgoing(key: key, name: name, clientName: clientName, size: size, streams: 1)
+            }
+        }
+    }
+
+    func serveSent(_ key: String, _ n: Int) {
+        locked {
+            guard var o = outgoing[key] else { return }
+            o.sent = min(o.size, o.sent + Int64(n))
+            o.updated = Date()
+            outgoing[key] = o
+        }
+    }
+
+    func serveEnded(_ key: String) {
+        locked {
+            guard var o = outgoing[key] else { return }
+            o.streams = max(0, o.streams - 1)
+            o.updated = Date()
+            outgoing[key] = o
+        }
+    }
 
     func removeTrusted(_ clientId: String) {
         locked {
@@ -234,7 +305,7 @@ final class FileServer {
         case ("GET", "/api/thumb"):
             return try thumb(req)
         case ("POST", "/api/upload/start"):
-            return try uploadStart(body)
+            return try uploadStart(body, session)
         case ("GET", "/api/upload/status"):
             guard let u = locked({ uploads[req.q("id")] }) else { throw HTTPError(404, "Upload not found") }
             return .json(200, ["offset": u.offset, "size": u.size])
@@ -573,8 +644,13 @@ final class FileServer {
             }
         }
         if status == 200 && req.method == "GET" { log("\(s.clientName) is downloading \(name)") }
-        return .file(FileReply(url: real, offset: start, length: max(0, end - start + 1), status: status,
-                               type: MimeTypes.of(name), headers: headers, headOnly: req.method == "HEAD"))
+        var reply = FileReply(url: real, offset: start, length: max(0, end - start + 1), status: status,
+                              type: MimeTypes.of(name), headers: headers, headOnly: req.method == "HEAD")
+        if req.method == "GET" && size > 0 {
+            reply.track = FileReply.Track(key: "\(s.clientId.isEmpty ? s.clientName : s.clientId)|\(r.id)|\(rel(r, url))",
+                                          name: name, clientName: s.clientName, size: size)
+        }
+        return .file(reply)
     }
 
     private func thumb(_ req: HTTPRequest) throws -> HTTPResponse {
@@ -647,7 +723,7 @@ final class FileServer {
     private func clipboardGet() throws -> HTTPResponse {
         guard clipboardEnabled else { throw HTTPError(403, "Clipboard sharing is off on this device") }
         guard let text = clipboardRead?() else {
-            throw HTTPError(409, LFProtocol.platform == "ios" ? "Open LocalFiles on the iPhone to use its clipboard" : "The clipboard can't be read right now")
+            throw HTTPError(409, LFProtocol.platform == "ios" ? "Open LocalFiles on the \(deviceKind) to use its clipboard" : "The clipboard can't be read right now")
         }
         return .json(200, ["text": text, "updatedAt": Int64(Date().timeIntervalSince1970 * 1000)])
     }
@@ -657,7 +733,7 @@ final class FileServer {
         let text = Self.json(body)["text"] as? String ?? ""
         guard text.utf8.count <= 1 << 20 else { throw HTTPError(413, "Too large") }
         guard clipboardWrite?(text) == true else {
-            throw HTTPError(409, LFProtocol.platform == "ios" ? "Open LocalFiles on the iPhone to use its clipboard" : "The clipboard can't be changed right now")
+            throw HTTPError(409, LFProtocol.platform == "ios" ? "Open LocalFiles on the \(deviceKind) to use its clipboard" : "The clipboard can't be changed right now")
         }
         return .json(200, ["ok": true])
     }
@@ -700,6 +776,7 @@ final class FileServer {
         do {
             let final = try Self.moveIntoPlace(t.part, dir: t.dir, name: t.name, overwrite: false)
             log("\(t.clientName) sent you \(final.lastPathComponent)")
+            onReceived?(t.clientName, final)
             return .json(200, ["name": final.lastPathComponent, "path": rel(t.root, final)])
         } catch {
             try? FileManager.default.removeItem(at: t.part)
@@ -722,7 +799,7 @@ final class FileServer {
         return target
     }
 
-    private func uploadStart(_ body: Data) throws -> HTTPResponse {
+    private func uploadStart(_ body: Data, _ s: Session) throws -> HTTPResponse {
         let j = Self.json(body)
         locked {
             for (k, u) in uploads where Date().timeIntervalSince(u.touched) > 86400 {
@@ -744,6 +821,7 @@ final class FileServer {
         let id = Self.randomToken(18)
         let u = UploadSession(id: id, rootId: r.id, dir: dir, name: name, temp: uploadTempDir.appendingPathComponent(id + ".lfpart"),
                               size: size, mtime: (j["mtime"] as? NSNumber)?.int64Value, overwrite: j["overwrite"] as? Bool == true)
+        u.clientName = s.clientName
         FileManager.default.createFile(atPath: u.temp.path, contents: nil)
         if size == 0 {
             let final = try finish(u)
@@ -801,6 +879,7 @@ final class FileServer {
         do {
             let final = try finish(u)
             log("\(t.clientName) sent you \(final.lastPathComponent)")
+            onReceived?(t.clientName, final)
             let r = roots.first { $0.id == u.rootId }
             return .json(200, ["offset": size, "done": true, "name": final.lastPathComponent, "path": r.map { rel($0, final) } ?? final.lastPathComponent])
         } catch let e as HTTPError {

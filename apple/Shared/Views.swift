@@ -65,11 +65,21 @@ struct LocalFilesApp: App {
                 }
                 .onChange(of: phase) { p in if p == .active { model.resume() } }
                 .onOpenURL { url in
+                    #if os(iOS)
+                    // The share extension saved files for us: put them on the network.
+                    if url.scheme == "localfiles" { model.collectShareInbox(); return }
+                    #endif
                     // Files shared to LocalFiles from another app ("Open in" / share sheet).
                     guard url.isFileURL else { return }
+                    #if os(iOS)
+                    // On iPhone they join the shared files, like a shared drive.
+                    model.requestedTab = .share
+                    Task { _ = await model.importFiles([url], share: true) }
+                    #else
                     model.pendingSend = [url]
+                    #endif
                 }
-                .sheet(isPresented: Binding(get: { !model.pendingSend.isEmpty }, set: { if !$0 { model.pendingSend = [] } })) {
+                .sheet(isPresented: Binding(get: { !model.pendingSend.isEmpty }, set: { if !$0 { model.cleanOutbox(model.pendingSend); model.pendingSend = [] } })) {
                     SendPicker(urls: model.pendingSend).environmentObject(model).environmentObject(model.discovery)
                 }
                 .sheet(isPresented: Binding(get: { model.pendingSyncFolder != nil }, set: { if !$0 { model.pendingSyncFolder = nil } })) {
@@ -155,8 +165,8 @@ struct RootView: View {
                     }
             }
             .tabItem { Label("Devices", systemImage: "laptopcomputer.and.iphone") }.tag(AppTab.devices)
-            NavigationStack { ShareView() }
-                .tabItem { Label("Share", systemImage: "dot.radiowaves.left.and.right") }.tag(AppTab.share)
+            NavigationStack { SharedFilesView() }
+                .tabItem { Label("Share", systemImage: "square.and.arrow.up.on.square") }.tag(AppTab.share)
             NavigationStack { TransfersView() }
                 .tabItem { Label("Transfers", systemImage: "arrow.up.arrow.down") }
                 .badge(model.activeTransfers).tag(AppTab.transfers)
@@ -168,6 +178,7 @@ struct RootView: View {
             iosTab = t
             model.requestedTab = nil
         }
+        .overlay(alignment: .top) { ArrivalBanner().animation(.easeInOut(duration: 0.3), value: model.arrivalNote) }
         #endif
     }
 }
@@ -182,9 +193,12 @@ struct SecureBadge: View {
     @State private var show = false
     var body: some View {
         Button { show.toggle() } label: {
-            Label(text, systemImage: "lock.fill")
-                .font(.caption.weight(.semibold))
-                .padding(.horizontal, 8).padding(.vertical, 3)
+            // A tight HStack, not a Label: Label leaves a wide gap after the icon.
+            HStack(spacing: 4) {
+                Image(systemName: "lock.fill").font(.system(size: 10, weight: .semibold))
+                Text(text).font(.caption.weight(.semibold)).lineLimit(1)
+            }
+                .padding(.leading, 8).padding(.trailing, 9).padding(.vertical, 3)
                 .background(Capsule().fill(Color.green.opacity(0.18)))
                 .foregroundStyle(Color(red: 0.09, green: 0.4, blue: 0.2))
         }
@@ -210,6 +224,36 @@ struct InfoButton: View {
 // MARK: - Devices
 
 /// A small green dot before the text.
+/// A tight icon + text pair for small buttons (Label spreads them apart inside lists).
+/// A small green pill that says how a device is connected.
+struct LinkChip: View {
+    let icon: String
+    let text: String
+    var body: some View {
+        HStack(spacing: 3) {
+            Image(systemName: icon).font(.system(size: 9, weight: .bold))
+            Text(text).font(.caption.weight(.semibold)).lineLimit(1)
+        }
+        .padding(.horizontal, 7).padding(.vertical, 2)
+        .background(Capsule().fill(Color.green.opacity(0.16)))
+        .foregroundStyle(Color(red: 0.09, green: 0.45, blue: 0.2))
+        .fixedSize()
+    }
+}
+
+struct SmallAction: View {
+    let icon: String
+    let text: String
+    var body: some View {
+        HStack(spacing: 5) {
+            Image(systemName: icon).imageScale(.small)
+            Text(text).lineLimit(1)
+        }
+        .font(.subheadline.weight(.medium))
+        .padding(.horizontal, 4)
+    }
+}
+
 struct StatusLabelStyle: LabelStyle {
     func makeBody(configuration: Configuration) -> some View {
         HStack(spacing: 4) {
@@ -232,87 +276,122 @@ struct DevicesView: View {
 
     var body: some View {
         List {
+            #if os(iOS)
+            Section {
+                PhoneActions()
+                    .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
+                    .listRowBackground(Color.clear)
+            }
+            #else
             HStack {
                 Text("All connections between your devices are private.").font(.callout).foregroundStyle(.secondary)
                 Spacer()
                 SecureBadge()
             }
+            #endif
             if let e = discovery.lastError {
                 Label(e, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
             }
-            if discovery.scanning { ProgressView("Scanning the network…") }
-            if discovery.peers.isEmpty {
-                VStack(spacing: 10) {
-                    Image(systemName: "wifi").font(.system(size: 40)).foregroundStyle(.secondary)
+            if discovery.scanning {
+                HStack(spacing: 10) {
+                    ProgressView()
+                    Text("Scanning the network…").foregroundStyle(.secondary)
+                }
+            }
+            let incomingOnly = model.connectedFrom.filter { c in !discovery.peers.contains { $0.id == c.clientId } }
+            // Big "find devices" help only while nothing is found or connected; after that it moves to a small row.
+            if discovery.peers.isEmpty && incomingOnly.isEmpty {
+                VStack(spacing: 12) {
+                    Image(systemName: "wifi").font(.system(size: 36)).foregroundStyle(.secondary)
                     Text("Looking for devices…").font(.headline)
-                    Text("Open LocalFiles on your other devices and turn on sharing. They need to be on the same Wi-Fi or network.")
+                    Text("Open LocalFiles on your other devices and turn on sharing. They need to be on the same Wi-Fi.")
                         .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                    #if os(iOS)
+                    VStack(spacing: 8) {
+                        Button { Task { await scan() } } label: {
+                            Label("Scan network", systemImage: "magnifyingglass").lineLimit(1).frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent).disabled(discovery.scanning)
+                        Button { askAddress = true } label: {
+                            Label("Add by IP address", systemImage: "plus").lineLimit(1).frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                    .controlSize(.large)
+                    .frame(maxWidth: 320)
+                    .padding(.top, 4)
+                    #else
                     HStack {
                         Button("Add by IP…") { askAddress = true }
                         Button("Scan network") { Task { await scan() } }.disabled(discovery.scanning)
                     }.buttonStyle(.bordered)
+                    #endif
                 }
-                .frame(maxWidth: .infinity).padding(.vertical, 40)
+                .frame(maxWidth: .infinity).padding(.vertical, 24)
                 #if os(iOS)
                 .listRowBackground(Color.clear)
                 #endif
             }
-            let incomingOnly = model.connectedFrom.filter { c in !discovery.peers.contains { $0.id == c.clientId } }
-            let links = connectedLines(incomingOnly)
-            if !links.isEmpty {
+            let live = sortedPeers.filter { status($0) != nil }
+            let others = sortedPeers.filter { status($0) == nil }
+            if !live.isEmpty || !incomingOnly.isEmpty {
                 Section {
-                    HStack(alignment: .top, spacing: 12) {
-                        Image(systemName: "link.circle.fill").font(.title).foregroundStyle(.green)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("Connected now").font(.headline)
-                            ForEach(links, id: \.self) { Text($0).font(.callout) }
-                        }
-                    }
-                    .padding(.vertical, 6)
-                }
-                .listRowBackground(Color.green.opacity(0.12))
-            }
-            if !incomingOnly.isEmpty {
-                Section("Also connected to this device") {
+                    ForEach(live) { p in peerRow(p) }
                     ForEach(incomingOnly, id: \.self) { c in
-                        Label("\(c.name) · \(c.address)", systemImage: "circle.fill").labelStyle(StatusLabelStyle()).foregroundStyle(.primary)
-                    }
-                }
-            }
-            ForEach(discovery.peers) { p in
-                Button { Task { await connect(p) } } label: {
-                    HStack(spacing: 14) {
-                        Image(systemName: p.symbol).font(.title2).frame(width: 40, height: 40)
-                            .background(Circle().fill(Color.accentColor.opacity(0.15)))
-                        VStack(alignment: .leading, spacing: 2) {
-                            HStack(spacing: 8) {
-                                Text(p.name).font(.headline)
-                                if let st = status(p) {
-                                    Label(st, systemImage: "circle.fill").font(.caption.weight(.semibold)).foregroundStyle(.green)
-                                        .labelStyle(StatusLabelStyle())
+                        // It found us but we didn't find it: tap to look it up by its address and open it.
+                        Button { Task { await openIncoming(c) } } label: {
+                            HStack(spacing: 14) {
+                                Image(systemName: "desktopcomputer").font(.title2).frame(width: 40, height: 40)
+                                    .background(Circle().fill(Color.green.opacity(0.18)))
+                                VStack(alignment: .leading, spacing: 5) {
+                                    Text(c.name).font(.headline).lineLimit(1)
+                                    HStack(spacing: 6) {
+                                        LinkChip(icon: "arrow.down.left", text: "Connected to you")
+                                        Text(c.address).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                    }
                                 }
+                                Spacer()
+                                if connecting == c.address { ProgressView().controlSize(.small) } else { Image(systemName: "chevron.right").foregroundStyle(.tertiary) }
                             }
-                            if let err = model.linkErrors[p.id], !model.connectedTo.contains(p.id) {
-                                Text(err).font(.caption).foregroundStyle(.orange)
-                            }
-                            Text("\(p.platformLabel) · \(p.address)\(model.savedPeers[p.id] != nil ? " · trusted" : "")").font(.caption).foregroundStyle(.secondary)
+                            .padding(.vertical, 4)
+                            .contentShape(Rectangle())
                         }
-                        Spacer()
-                        if connecting == p.id { ProgressView().controlSize(.small) } else { Image(systemName: "chevron.right").foregroundStyle(.tertiary) }
+                        .buttonStyle(.plain)
                     }
-                    .padding(.vertical, 4)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .dropDestination(for: URL.self) { urls, _ in
-                    Task { await dropSend(urls, to: p) }
-                    return true
-                }
-                .contextMenu {
-                    if model.savedPeers[p.id] != nil { Button("Forget trust (ask for the PIN again)") { model.forgetSavedPeer(p.id) } }
-                    if p.manual { Button("Forget", role: .destructive) { model.forgetManualPeer(p) } }
+                } header: {
+                    Text("Connected")
+                } footer: {
+                    if model.clipboardEnabled && model.clipboardTargets > 0 {
+                        Text("Clipboard is shared: copy on one, paste on the other.")
+                    }
                 }
             }
+            if !others.isEmpty {
+                Section(live.isEmpty && incomingOnly.isEmpty ? "Devices nearby" : "Other devices") {
+                    ForEach(others) { p in peerRow(p) }
+                }
+            }
+            #if os(iOS)
+            Section {
+                VStack(spacing: 14) {
+                    if !(discovery.peers.isEmpty && incomingOnly.isEmpty) {
+                        // Found or connected: finding more is a pair of small buttons, not the big empty-state ones.
+                        HStack(spacing: 10) {
+                            Button { Task { await scan() } } label: { SmallAction(icon: "magnifyingglass", text: "Scan network") }
+                                .disabled(discovery.scanning)
+                            Button { askAddress = true } label: { SmallAction(icon: "plus", text: "Add by IP") }
+                        }
+                        .buttonStyle(.bordered).buttonBorderShape(.capsule).controlSize(.small)
+                    }
+                    SecureBadge(text: "Private and encrypted")
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 4)
+                .listRowSeparator(.hidden)
+            }
+            .listRowBackground(Color.clear)
+            #endif
         }
         .navigationTitle("Devices")
         .toolbar {
@@ -343,17 +422,67 @@ struct DevicesView: View {
         }
     }
 
-    func connectedLines(_ incomingOnly: [FileServer.ActiveClient]) -> [String] {
-        var lines: [String] = []
-        for p in discovery.peers {
-            let to = model.connectedTo.contains(p.id), from = model.connectedFrom.contains { $0.clientId == p.id }
-            if to && from { lines.append("\(p.name)  ⇄  this \(LFProtocol.platform == "ios" ? "iPhone" : "Mac")") }
-            else if to { lines.append("This device  →  \(p.name)") }
-            else if from { lines.append("\(p.name)  →  this device") }
+
+    /// One device. Connected ones say in plain words which way files can go.
+    @ViewBuilder func peerRow(_ p: PeerInfo) -> some View {
+        let to = model.connectedTo.contains(p.id)
+        let from = model.connectedFrom.contains { $0.clientId == p.id }
+        Button { Task { await connect(p) } } label: {
+            HStack(spacing: 14) {
+                Image(systemName: p.symbol).font(.title2).frame(width: 40, height: 40)
+                    .background(Circle().fill((to || from) ? Color.green.opacity(0.18) : Color.accentColor.opacity(0.15)))
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(p.name).font(.headline).lineLimit(1)
+                    HStack(spacing: 6) {
+                        if to && from { LinkChip(icon: "arrow.left.arrow.right", text: "Both ways") }
+                        else if to { LinkChip(icon: "checkmark", text: "Connected") }
+                        else if from { LinkChip(icon: "arrow.down.left", text: "Connected to you") }
+                        Text("\(p.platformLabel) · \(p.address)").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        if model.savedPeers[p.id] != nil {
+                            Image(systemName: "checkmark.shield.fill").font(.caption).foregroundStyle(.secondary).accessibilityLabel("Trusted")
+                        }
+                    }
+                    if let err = model.linkErrors[p.id], !to {
+                        Text(err).font(.caption).foregroundStyle(.orange).lineLimit(2)
+                    }
+                }
+                Spacer()
+                if connecting == p.id { ProgressView().controlSize(.small) } else { Image(systemName: "chevron.right").foregroundStyle(.tertiary) }
+            }
+            .padding(.vertical, 4)
+            .contentShape(Rectangle())
         }
-        lines += incomingOnly.map { "\($0.name)  →  this device" }
-        if !lines.isEmpty && model.clipboardEnabled && model.clipboardTargets > 0 { lines.append("Clipboard is shared: copy on one, paste on the other.") }
-        return lines
+        .buttonStyle(.plain)
+        .dropDestination(for: URL.self) { urls, _ in
+            Task { await dropSend(urls, to: p) }
+            return true
+        }
+        .contextMenu {
+            if model.savedPeers[p.id] != nil { Button("Forget trust (ask for the PIN again)") { model.forgetSavedPeer(p.id) } }
+            if p.manual { Button("Forget", role: .destructive) { model.forgetManualPeer(p) } }
+        }
+    }
+
+
+    /// Connected devices first, then the rest by name.
+    var sortedPeers: [PeerInfo] {
+        discovery.peers.sorted { a, b in
+            let ca = status(a) != nil, cb = status(b) != nil
+            return ca != cb ? ca : a.name.localizedStandardCompare(b.name) == .orderedAscending
+        }
+    }
+
+    /// A device that connected to us but that discovery hasn't found: add it by address, then open it.
+    func openIncoming(_ c: FileServer.ActiveClient) async {
+        connecting = c.address
+        defer { connecting = nil }
+        if let p = discovery.peers.first(where: { $0.id == c.clientId }) { connecting = nil; await connect(p); return }
+        guard let p = await model.addManualPeer(c.address) else {
+            alert = "\(c.name) didn't answer at \(c.address). Turn on sharing there to open it from here."
+            return
+        }
+        connecting = nil
+        await connect(p)
     }
 
     func status(_ p: PeerInfo) -> String? {
@@ -464,11 +593,6 @@ struct ShareView: View {
     @State private var name = ""
     @State private var newPin = ""
     @State private var editingPin = false
-    @State private var importing = false
-    #if os(iOS)
-    @State private var photos: [PhotosPickerItem] = []
-    #endif
-    @State private var note: String?
 
     var clipboardHint: String {
         guard model.clipboardEnabled else { return "Text you copy appears on your connected devices instantly, and theirs here. Turn it on on both devices." }
@@ -541,6 +665,16 @@ struct ShareView: View {
                 }
                 Text(clipboardHint).font(.caption).foregroundStyle(.secondary)
             }
+            #if os(iOS)
+            Section {
+                Toggle(isOn: Binding(get: { Settings.saveReceivedToPhotos }, set: { Settings.saveReceivedToPhotos = $0; model.objectWillChange.send() })) {
+                    HStack(spacing: 4) {
+                        Text("Save received photos to Photos")
+                        InfoButton("Photos and videos your other devices send to this \(deviceKind) are also added to your Photos library, so other apps can use them. They stay in Shared files too.")
+                    }
+                }
+            }
+            #endif
             Section {
                 ForEach(model.sharedFolders, id: \.self) { f in
                     HStack {
@@ -563,11 +697,7 @@ struct ShareView: View {
                     }
                 }
                 #else
-                PhotosPicker(selection: $photos, matching: .any(of: [.images, .videos])) {
-                    Label("Add photos and videos", systemImage: "photo.on.rectangle")
-                }
-                .onChange(of: photos) { items in Task { await importPhotos(items) } }
-                Button { importing = true } label: { Label("Add files", systemImage: "doc.badge.plus") }
+                Text("Add, see and remove shared files on the Share screen.").font(.callout).foregroundStyle(.secondary)
                 #endif
             } header: {
                 HStack(spacing: 4) {
@@ -575,11 +705,10 @@ struct ShareView: View {
                     #if os(macOS)
                     InfoButton("Other devices can browse everything inside these folders, and nothing outside them. Turn on Read-only to let them look and download, but not add, change or delete.")
                     #else
-                    InfoButton("iPhone apps can only share their own folder. Add files here, or put them in Files › On My iPhone › LocalFiles. Keep the app open while other devices use it.")
+                    InfoButton("\(deviceKind) apps can only share their own folder: Files › On My \(deviceKind) › LocalFiles. Keep LocalFiles open while another device starts downloading; once files are moving they keep going with the screen locked.")
                     #endif
                 }
             }
-            if let note { Section { Text(note).font(.callout) } }
             Section {
                 if model.connectedClients.isEmpty { Text("Nobody right now").foregroundStyle(.secondary) }
                 ForEach(model.connectedClients, id: \.self) { c in
@@ -621,9 +750,6 @@ struct ShareView: View {
         } message: {
             Text("Devices that were connected will need the new PIN.")
         }
-        .fileImporter(isPresented: $importing, allowedContentTypes: [.item], allowsMultipleSelection: true) { r in
-            if case let .success(urls) = r { importFiles(urls) }
-        }
     }
 
     #if os(macOS)
@@ -641,31 +767,6 @@ struct ShareView: View {
     }
     #endif
 
-    func importFiles(_ urls: [URL]) {
-        let dest = Settings.documentsURL
-        var n = 0
-        for u in urls {
-            let scoped = u.startAccessingSecurityScopedResource()
-            defer { if scoped { u.stopAccessingSecurityScopedResource() } }
-            if (try? FileManager.default.copyItem(at: u, to: FileServer.freeName(dest, u.lastPathComponent))) != nil { n += 1 }
-        }
-        note = "Added \(n) file(s). Other devices can now see them."
-    }
-
-    #if os(iOS)
-    func importPhotos(_ items: [PhotosPickerItem]) async {
-        guard !items.isEmpty else { return }
-        var n = 0
-        for item in items {
-            if let f = try? await item.loadTransferable(type: PickedMedia.self) {
-                let dest = FileServer.freeName(Settings.documentsURL, f.url.lastPathComponent)
-                if (try? FileManager.default.moveItem(at: f.url, to: dest)) != nil { n += 1 }
-            }
-        }
-        photos = []
-        note = "Added \(n) photo(s) or video(s). Other devices can now see them."
-    }
-    #endif
 }
 
 #if os(iOS)
@@ -716,7 +817,7 @@ struct TransferRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Image(systemName: t.isDownload ? "arrow.down.circle" : "arrow.up.circle")
+            Image(systemName: t.origin == .peerSent ? "tray.and.arrow.down" : t.isDownload ? "arrow.down.circle" : "arrow.up.circle")
                 .font(.title2).foregroundStyle(t.state == .failed ? Color.red : Color.accentColor)
             VStack(alignment: .leading, spacing: 4) {
                 Text(t.title).lineLimit(1).truncationMode(.middle)
@@ -739,7 +840,13 @@ struct TransferRow: View {
             }
         }
         .padding(.vertical, 4)
+        #if os(iOS)
+        .sheet(item: Binding(get: { preview.map(PreviewItem.init) }, set: { preview = $0?.url })) { item in
+            QuickLookSheet(url: item.url).ignoresSafeArea()
+        }
+        #else
         .quickLookPreview($preview)
+        #endif
     }
 }
 
@@ -781,7 +888,12 @@ struct SendPicker: View {
                 .disabled(busy != nil)
             }
             if let message { Text(message).font(.callout).foregroundStyle(.red) }
-            HStack { Spacer(); Button("Cancel") { model.pendingSend = []; model.pendingSyncFolder = nil; dismiss() } }
+            #if os(iOS)
+            if !syncMode {
+                Text("Sending keeps going if you lock your \(deviceKind). Follow it in Transfers.").font(.caption).foregroundStyle(.secondary)
+            }
+            #endif
+            HStack { Spacer(); Button("Cancel") { model.cleanOutbox(model.pendingSend); model.pendingSend = []; model.pendingSyncFolder = nil; dismiss() } }
         }
         .padding(24)
         .frame(minWidth: 340)
