@@ -145,18 +145,8 @@ fun DevicesScreen(modifier: Modifier) {
             } else {
                 LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     val live = peers.filter { st.connected[it.id] == true || it.id in st.connectedHere }
-                    if (live.isNotEmpty()) item {
-                        Surface(shape = RoundedCornerShape(16.dp), color = GreenBg, modifier = Modifier.fillMaxWidth()) {
-                            Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Outlined.VerifiedUser, null, tint = Green)
-                                Spacer(Modifier.width(12.dp))
-                                Column {
-                                    Text("Connected now", style = MaterialTheme.typography.titleSmall, color = Green)
-                                    Text(live.joinToString(", ") { it.name }, style = MaterialTheme.typography.bodyMedium)
-                                }
-                            }
-                        }
-                    }
+                    val others = peers - live.toSet()
+                    if (live.isNotEmpty() || incoming.isNotEmpty()) item { SectionLabel("Connected") }
                     items(incoming, key = { "in:" + (it.id ?: it.address) }) { c ->
                         Card(Modifier.fillMaxWidth().clickable {
                             connecting = c.address
@@ -171,21 +161,16 @@ fun DevicesScreen(modifier: Modifier) {
                             Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Column(Modifier.weight(1f)) {
                                     Text(c.name, style = MaterialTheme.typography.titleMedium)
-                                    Text("Connected to this phone · ${c.address}", style = MaterialTheme.typography.labelMedium, color = Green)
+                                    Text("← It can open this phone's files", style = MaterialTheme.typography.labelLarge, color = Green)
+                                    Text("Tap to open its files too · ${c.address}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                                 if (connecting == c.address) CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
                             }
                         }
                     }
-                    items(peers, key = { it.id }) { p ->
-                        val status = listOfNotNull(
-                            "Connected".takeIf { st.connected[p.id] == true },
-                            "Connected to this phone".takeIf { p.id in st.connectedHere },
-                            st.connectErrors[p.id]?.takeIf { st.connected[p.id] != true && it != "PIN needed" }?.let { "Can't connect: $it" },
-                        ).joinToString(" · ")
-                        DeviceCard(p, trusted = st.settings.peerKey(p.id) != null, status = status, busy = connecting == p.id, onClick = { open(p) },
-                            onForget = { st.forgetPeer(p); st.discovery.forget(p) })
-                    }
+                    items(live, key = { it.id }) { p -> PeerItem(p, st, connecting == p.id, { open(p) }) }
+                    if (others.isNotEmpty()) item { SectionLabel(if (live.isEmpty() && incoming.isEmpty()) "Devices nearby" else "Other devices") }
+                    items(others, key = { it.id }) { p -> PeerItem(p, st, connecting == p.id, { open(p) }) }
                     // Found or connected: finding more is a small row, not the big buttons.
                     item {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
@@ -228,7 +213,27 @@ fun DevicesScreen(modifier: Modifier) {
 }
 
 @Composable
-private fun DeviceCard(p: PeerInfo, trusted: Boolean, status: String, busy: Boolean, onClick: () -> Unit, onForget: () -> Unit) {
+private fun SectionLabel(text: String) {
+    Text(text, Modifier.padding(start = 4.dp, top = 6.dp), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+}
+
+/** A device card that says in plain words which way files can go. */
+@Composable
+private fun PeerItem(p: PeerInfo, st: AppState, busy: Boolean, onClick: () -> Unit) {
+    val to = st.connected[p.id] == true
+    val from = p.id in st.connectedHere
+    val (status, detail) = when {
+        to && from -> "⇄ Sharing both ways" to "You can open its files, and it can open this phone's."
+        to -> "→ You can open its files" to ""
+        from -> "← It can open this phone's files" to "Tap to open its files too."
+        else -> (st.connectErrors[p.id]?.takeIf { it != "PIN needed" }?.let { "Can't connect: $it" } ?: "") to ""
+    }
+    DeviceCard(p, trusted = st.settings.peerKey(p.id) != null, status = status, detail = detail, busy = busy, onClick = onClick,
+        onForget = { st.forgetPeer(p); st.discovery.forget(p) })
+}
+
+@Composable
+private fun DeviceCard(p: PeerInfo, trusted: Boolean, status: String, detail: String, busy: Boolean, onClick: () -> Unit, onForget: () -> Unit) {
     var menu by remember { mutableStateOf(false) }
     Card(
         Modifier.fillMaxWidth().clickable(onClick = onClick),
@@ -242,6 +247,9 @@ private fun DeviceCard(p: PeerInfo, trusted: Boolean, status: String, busy: Bool
             Spacer(Modifier.width(16.dp))
             Column(Modifier.weight(1f)) {
                 Text(p.name, style = MaterialTheme.typography.titleMedium)
+                if (status.isNotEmpty()) Text(status, style = MaterialTheme.typography.labelLarge,
+                    color = if (status.startsWith("Can't connect")) MaterialTheme.colorScheme.error else Green)
+                if (detail.isNotEmpty()) Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("${p.platformLabel} · ${p.address}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     if (trusted) {
@@ -249,8 +257,6 @@ private fun DeviceCard(p: PeerInfo, trusted: Boolean, status: String, busy: Bool
                         Icon(Icons.Outlined.VerifiedUser, "Trusted", Modifier.size(14.dp), tint = MaterialTheme.colorScheme.primary)
                     }
                 }
-                if (status.isNotEmpty()) Text(status, style = MaterialTheme.typography.labelMedium,
-                    color = if (status.contains("Can't connect")) MaterialTheme.colorScheme.error else Green)
             }
             if (busy) CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
             Box {

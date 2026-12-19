@@ -300,68 +300,40 @@ struct DevicesView: View {
                 .listRowBackground(Color.clear)
                 #endif
             }
-            let links = connectedLines(incomingOnly)
-            if !links.isEmpty {
+            let live = sortedPeers.filter { status($0) != nil }
+            let others = sortedPeers.filter { status($0) == nil }
+            if !live.isEmpty || !incomingOnly.isEmpty {
                 Section {
-                    HStack(alignment: .top, spacing: 12) {
-                        Image(systemName: "link.circle.fill").font(.title).foregroundStyle(.green)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("Connected now").font(.headline)
-                            ForEach(links, id: \.self) { Text($0).font(.callout) }
-                        }
-                    }
-                    .padding(.vertical, 6)
-                }
-                .listRowBackground(Color.green.opacity(0.12))
-            }
-            if !incomingOnly.isEmpty {
-                Section("Connected to this device") {
+                    ForEach(live) { p in peerRow(p) }
                     ForEach(incomingOnly, id: \.self) { c in
                         // It found us but we didn't find it: tap to look it up by its address and open it.
                         Button { Task { await openIncoming(c) } } label: {
-                            HStack {
-                                Label("\(c.name) · \(c.address)", systemImage: "circle.fill").labelStyle(StatusLabelStyle()).foregroundStyle(.primary)
+                            HStack(spacing: 14) {
+                                Image(systemName: "desktopcomputer").font(.title2).frame(width: 40, height: 40)
+                                    .background(Circle().fill(Color.green.opacity(0.18)))
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(c.name).font(.headline)
+                                    linkLine(icon: "arrow.left", text: "It can open this \(thisDevice)'s files", detail: "Tap to open its files too")
+                                }
                                 Spacer()
                                 if connecting == c.address { ProgressView().controlSize(.small) } else { Image(systemName: "chevron.right").foregroundStyle(.tertiary) }
                             }
+                            .padding(.vertical, 4)
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                     }
+                } header: {
+                    Text("Connected")
+                } footer: {
+                    if model.clipboardEnabled && model.clipboardTargets > 0 {
+                        Text("Clipboard is shared: copy on one, paste on the other.")
+                    }
                 }
             }
-            ForEach(sortedPeers) { p in
-                Button { Task { await connect(p) } } label: {
-                    HStack(spacing: 14) {
-                        Image(systemName: p.symbol).font(.title2).frame(width: 40, height: 40)
-                            .background(Circle().fill(Color.accentColor.opacity(0.15)))
-                        VStack(alignment: .leading, spacing: 2) {
-                            HStack(spacing: 8) {
-                                Text(p.name).font(.headline)
-                                if let st = status(p) {
-                                    Label(st, systemImage: "circle.fill").font(.caption.weight(.semibold)).foregroundStyle(.green)
-                                        .labelStyle(StatusLabelStyle())
-                                }
-                            }
-                            if let err = model.linkErrors[p.id], !model.connectedTo.contains(p.id) {
-                                Text(err).font(.caption).foregroundStyle(.orange)
-                            }
-                            Text("\(p.platformLabel) · \(p.address)\(model.savedPeers[p.id] != nil ? " · trusted" : "")").font(.caption).foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        if connecting == p.id { ProgressView().controlSize(.small) } else { Image(systemName: "chevron.right").foregroundStyle(.tertiary) }
-                    }
-                    .padding(.vertical, 4)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .dropDestination(for: URL.self) { urls, _ in
-                    Task { await dropSend(urls, to: p) }
-                    return true
-                }
-                .contextMenu {
-                    if model.savedPeers[p.id] != nil { Button("Forget trust (ask for the PIN again)") { model.forgetSavedPeer(p.id) } }
-                    if p.manual { Button("Forget", role: .destructive) { model.forgetManualPeer(p) } }
+            if !others.isEmpty {
+                Section(live.isEmpty && incomingOnly.isEmpty ? "Devices nearby" : "Other devices") {
+                    ForEach(others) { p in peerRow(p) }
                 }
             }
             #if os(iOS)
@@ -414,6 +386,58 @@ struct DevicesView: View {
         }
     }
 
+    private var thisDevice: String { LFProtocol.platform == "ios" ? "iPhone" : "Mac" }
+
+    /// One device. Connected ones say in plain words which way files can go.
+    @ViewBuilder func peerRow(_ p: PeerInfo) -> some View {
+        let to = model.connectedTo.contains(p.id)
+        let from = model.connectedFrom.contains { $0.clientId == p.id }
+        Button { Task { await connect(p) } } label: {
+            HStack(spacing: 14) {
+                Image(systemName: p.symbol).font(.title2).frame(width: 40, height: 40)
+                    .background(Circle().fill((to || from) ? Color.green.opacity(0.18) : Color.accentColor.opacity(0.15)))
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(p.name).font(.headline)
+                    if to && from {
+                        linkLine(icon: "arrow.left.arrow.right", text: "Sharing both ways", detail: "You can open its files, and it can open this \(thisDevice)'s")
+                    } else if to {
+                        linkLine(icon: "arrow.right", text: "You can open its files", detail: nil)
+                    } else if from {
+                        linkLine(icon: "arrow.left", text: "It can open this \(thisDevice)'s files", detail: "Tap to open its files too")
+                    }
+                    if let err = model.linkErrors[p.id], !to {
+                        Text(err).font(.caption).foregroundStyle(.orange)
+                    }
+                    HStack(spacing: 4) {
+                        Text("\(p.platformLabel) · \(p.address)")
+                        if model.savedPeers[p.id] != nil { Image(systemName: "checkmark.shield").accessibilityLabel("Trusted") }
+                    }
+                    .font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                if connecting == p.id { ProgressView().controlSize(.small) } else { Image(systemName: "chevron.right").foregroundStyle(.tertiary) }
+            }
+            .padding(.vertical, 4)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .dropDestination(for: URL.self) { urls, _ in
+            Task { await dropSend(urls, to: p) }
+            return true
+        }
+        .contextMenu {
+            if model.savedPeers[p.id] != nil { Button("Forget trust (ask for the PIN again)") { model.forgetSavedPeer(p.id) } }
+            if p.manual { Button("Forget", role: .destructive) { model.forgetManualPeer(p) } }
+        }
+    }
+
+    func linkLine(icon: String, text: String, detail: String?) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Label(text, systemImage: icon).font(.subheadline.weight(.semibold)).foregroundStyle(.green)
+            if let detail { Text(detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+        }
+    }
+
     /// Connected devices first, then the rest by name.
     var sortedPeers: [PeerInfo] {
         discovery.peers.sorted { a, b in
@@ -433,19 +457,6 @@ struct DevicesView: View {
         }
         connecting = nil
         await connect(p)
-    }
-
-    func connectedLines(_ incomingOnly: [FileServer.ActiveClient]) -> [String] {
-        var lines: [String] = []
-        for p in discovery.peers {
-            let to = model.connectedTo.contains(p.id), from = model.connectedFrom.contains { $0.clientId == p.id }
-            if to && from { lines.append("\(p.name)  ⇄  this \(LFProtocol.platform == "ios" ? "iPhone" : "Mac")") }
-            else if to { lines.append("This device  →  \(p.name)") }
-            else if from { lines.append("\(p.name)  →  this device") }
-        }
-        lines += incomingOnly.map { "\($0.name)  →  this device" }
-        if !lines.isEmpty && model.clipboardEnabled && model.clipboardTargets > 0 { lines.append("Clipboard is shared: copy on one, paste on the other.") }
-        return lines
     }
 
     func status(_ p: PeerInfo) -> String? {

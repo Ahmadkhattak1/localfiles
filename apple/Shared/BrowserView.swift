@@ -61,13 +61,7 @@ struct BrowserView: View {
             }
         }
         .navigationTitle(client.peer.name)
-        #if os(iOS)
-        // A compact bar: the device name sits at the top with a small lock, and no tall empty title area.
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .principal) { SecureTitle(name: client.peer.name) }
-        }
-        #endif
+        .modifier(CompactTitle(name: client.peer.name))
         .toolbar { toolbar }
         .task { await loadRoots() }
         .task(id: "\(root?.id ?? "")|\(path)") {
@@ -570,6 +564,20 @@ struct ThumbView: View {
         if let img = NSImage(data: data) { image = Image(nsImage: img) }
         #else
         if let img = UIImage(data: data) { image = Image(uiImage: img) }
+        #endif
+    }
+}
+
+/// iPhone: a compact bar with the device name and a small lock, and no tall empty title area.
+struct CompactTitle: ViewModifier {
+    let name: String
+    func body(content: Content) -> some View {
+        #if os(iOS)
+        content
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .principal) { SecureTitle(name: name) } }
+        #else
+        content
         #endif
     }
 }
