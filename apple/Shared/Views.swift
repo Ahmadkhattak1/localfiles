@@ -65,6 +65,10 @@ struct LocalFilesApp: App {
                 }
                 .onChange(of: phase) { p in if p == .active { model.resume() } }
                 .onOpenURL { url in
+                    #if os(iOS)
+                    // The share extension saved files for us: put them on the network.
+                    if url.scheme == "localfiles" { model.collectShareInbox(); return }
+                    #endif
                     // Files shared to LocalFiles from another app ("Open in" / share sheet).
                     guard url.isFileURL else { return }
                     model.pendingSend = [url]

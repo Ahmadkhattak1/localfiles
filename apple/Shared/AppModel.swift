@@ -256,6 +256,7 @@ final class AppModel: ObservableObject {
             Task { @MainActor in self?.trackWork() }
         }
         #if os(iOS)
+        collectShareInbox()
         try? FileManager.default.removeItem(at: Self.outboxURL)
         keeper.onExpire = { [weak self] in self?.cancelRunning() }
         #endif
@@ -350,6 +351,9 @@ final class AppModel: ObservableObject {
 
     /// iOS stops listeners in the background; call when the app becomes active again.
     func resume() {
+        #if os(iOS)
+        collectShareInbox()
+        #endif
         discovery.start()
         if Settings.sharingEnabled && (server == nil || !sharing) { startSharing() }
     }
@@ -652,6 +656,39 @@ final class AppModel: ObservableObject {
     }
 
     #if os(iOS)
+    static let appGroup = "group.com.ahmadkhattak.localfiles"
+
+    /// Moves files added with "Share › LocalFiles" (left in the App Group inbox by the share
+    /// extension) into the shared folder, where other devices can see them.
+    func collectShareInbox() {
+        let fm = FileManager.default
+        guard let inbox = fm.containerURL(forSecurityApplicationGroupIdentifier: Self.appGroup)?
+            .appendingPathComponent("Inbox", isDirectory: true),
+              let batches = try? fm.contentsOfDirectory(at: inbox, includingPropertiesForKeys: nil) else { return }
+        var added = 0
+        for batch in batches {
+            let files = (try? fm.contentsOfDirectory(at: batch, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? []
+            for f in files {
+                let dest = FileServer.freeName(Settings.documentsURL, f.lastPathComponent)
+                if (try? fm.moveItem(at: f, to: dest)) != nil {
+                    recentlyAdded.insert(dest.standardizedFileURL.path)
+                    added += 1
+                }
+            }
+            try? fm.removeItem(at: batch)
+        }
+        guard added > 0 else { return }
+        filesVersion += 1
+        arrivalNote = "Added \(added) item\(added == 1 ? "" : "s") to your shared files"
+        arrivalClear?.cancel()
+        arrivalClear = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 5_000_000_000)
+            guard !Task.isCancelled else { return }
+            self?.arrivalNote = nil
+        }
+        requestedTab = .share
+    }
+
     /// Temporary copies of photos and files picked for "Send to a device"; deleted once sent.
     static var outboxURL: URL { FileManager.default.temporaryDirectory.appendingPathComponent("Outbox", isDirectory: true) }
     #endif
