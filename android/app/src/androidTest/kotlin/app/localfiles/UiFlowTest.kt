@@ -33,9 +33,12 @@ class UiFlowTest {
     /** Types into the dialog's field once its focus has settled, and checks the button became enabled. */
     private fun typeInto(text: String, button: String) {
         Thread.sleep(600)
-        repeat(3) {
-            ui.onNode(hasSetTextAction()).performTextClearance()
-            ui.onNode(hasSetTextAction()).performTextInput(text)
+        repeat(4) {
+            // The field can be recreated while the dialog settles; try again rather than fail on a stale node.
+            runCatching {
+                ui.onNode(hasSetTextAction()).performTextClearance()
+                ui.onNode(hasSetTextAction()).performTextInput(text)
+            }
             ui.waitForIdle()
             if (ui.onAllNodes(hasText(button) and isEnabled()).fetchSemanticsNodes().isNotEmpty()) return
             Thread.sleep(500)
@@ -60,12 +63,14 @@ class UiFlowTest {
         Screens.shot("02-devices")
 
         Thread.sleep(1000) // let the keyboard from the Add dialog finish closing
-        for (attempt in 1..3) {
-            ui.onNodeWithText("LocalFiles CLI").performClick()
-            val shown = runCatching { ui.waitUntilAtLeastOneExists(hasText("Connect to LocalFiles CLI"), 8_000) }.isSuccess
+        for (attempt in 1..4) {
+            ui.waitForIdle()
+            runCatching { ui.onNodeWithText("LocalFiles CLI").performClick() }
+            // Signing in first tries without a PIN over TLS, which can be slow on the emulator.
+            val shown = runCatching { ui.waitUntilAtLeastOneExists(hasText("Connect to LocalFiles CLI"), 12_000) }.isSuccess
             if (shown) break
         }
-        ui.waitUntilAtLeastOneExists(hasText("Connect to LocalFiles CLI"), 2_000)
+        ui.waitUntilAtLeastOneExists(hasText("Connect to LocalFiles CLI"), 10_000)
         typeInto(pin, "Connect")
         Screens.shot("03-pin")
         ui.onNodeWithText("Connect").performClick()
