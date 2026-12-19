@@ -223,9 +223,10 @@ jobs:
           files: dist/*
 
   # Every push to main refreshes an unpublished draft release with the latest builds, for testing on real
-  # devices before anything is published.
+  # devices before anything is published. Running the workflow by hand without publish does the same for
+  # any branch, so a pull request can be tried on a real PC first.
   test-build:
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/native')
+    if: (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/native')) || (github.event_name == 'workflow_dispatch' && !inputs.publish)
     needs: [windows, apple, android]
     runs-on: ubuntu-latest
     steps:
