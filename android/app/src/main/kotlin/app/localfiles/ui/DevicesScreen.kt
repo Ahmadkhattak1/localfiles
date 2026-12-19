@@ -1,15 +1,10 @@
 package app.localfiles.ui
 
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material.icons.outlined.PhoneAndroid
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.TextButton
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextOverflow
@@ -80,13 +75,6 @@ fun DevicesScreen(modifier: Modifier) {
     var connecting by remember { mutableStateOf<String?>(null) }
     val peers = st.discovery.peers.values.sortedBy { it.name.lowercase() }
     st.trustedVersion // re-read trusted keys when they change
-    var askKind by remember { mutableStateOf(false) }
-    val pickMedia = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()) { uris ->
-        if (uris.isNotEmpty()) st.pendingShare = uris
-    }
-    val pickFiles = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        if (uris.isNotEmpty()) st.pendingShare = uris
-    }
 
     fun open(p: PeerInfo) {
         connecting = p.id
@@ -131,12 +119,9 @@ fun DevicesScreen(modifier: Modifier) {
                 }
             }
             if (st.pendingShare.isEmpty()) {
-                Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    ActionTile("Send files", Icons.Outlined.Upload, Modifier.weight(1f),
-                        MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.onPrimaryContainer) { askKind = true }
-                    ActionTile(if (st.server != null) "This phone is shared" else "Share this phone", Icons.Outlined.PhoneAndroid, Modifier.weight(1f),
-                        GreenBg, Green) { Nav.home(3) }
-                }
+                ActionTile("Share files from this phone", Icons.Outlined.PhoneAndroid,
+                    Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp),
+                    MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.onPrimaryContainer) { Nav.home(3) }
             }
             if (st.discovery.scanning) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 8.dp))
             st.discovery.error?.let {
@@ -179,20 +164,6 @@ fun DevicesScreen(modifier: Modifier) {
                 }
             }
         }
-    }
-
-    if (askKind) {
-        AlertDialog(
-            onDismissRequest = { askKind = false },
-            title = { Text("What do you want to send?") },
-            text = { Text("Next, pick the device and the folder. Sending keeps going with the screen off.") },
-            confirmButton = {
-                TextButton({ askKind = false; pickMedia.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) }) {
-                    Text("Photos and videos")
-                }
-            },
-            dismissButton = { TextButton({ askKind = false; pickFiles.launch(arrayOf("*/*")) }) { Text("Files") } },
-        )
     }
 
     if (adding) {

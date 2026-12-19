@@ -87,8 +87,9 @@ class MainActivity : ComponentActivity() {
             else -> return
         }
         if (uris.isEmpty()) return
-        LocalFilesApp.state.pendingShare = uris
-        if (Nav.top !is Route.Browse) Nav.home(0)
+        // "Share › LocalFiles": add to this phone's shared files, which every device can open.
+        LocalFilesApp.state.addToShared(uris)
+        Nav.home(3)
     }
 }
 

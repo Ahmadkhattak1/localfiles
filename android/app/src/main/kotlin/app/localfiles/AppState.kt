@@ -85,6 +85,8 @@ class AppState(val app: Application) {
             .addPrimaryClipChangedListener { onLocalClipboardChanged() }
     }
 
+    companion object { const val SHARED_ID = "shared" }
+
     fun log(m: String) {
         val t = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date())
         activityLog.add(0, "$t  $m")
@@ -96,7 +98,61 @@ class AppState(val app: Application) {
 
     fun sharedRoots(): List<SharedRoot> {
         val chosen = settings.roots ?: Storage.volumes(app).take(1)
-        return chosen.map { SharedRoot(it.id, it.name, File(it.path), it.readOnly) }
+        return listOf(SharedRoot(SHARED_ID, "Shared files", sharedDir)) +
+            chosen.map { SharedRoot(it.id, it.name, File(it.path), it.readOnly) }
+    }
+
+    // ---- "Shared files": photos and files added to share, kept in the app's own folder --------
+
+    /** Always shared, needs no storage permission. Files other devices send here land in it too. */
+    val sharedDir: File get() = File(app.getExternalFilesDir(null) ?: app.filesDir, "Shared").apply { mkdirs() }
+    /** Bumped when files are added to or removed from [sharedDir]. */
+    var sharedVersion by mutableIntStateOf(0)
+    /** (done, total) while picked items are being copied in. */
+    var importProgress by mutableStateOf<Pair<Int, Int>?>(null)
+    val recentlyAdded = mutableStateListOf<String>()
+
+    /** Copies picked photos and files into Shared files; each one is on the network as soon as it's copied. */
+    fun addToShared(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        scope.launch {
+            val dir = sharedDir
+            importProgress = 0 to uris.size
+            for ((i, u) in uris.withIndex()) {
+                val f = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val target = Storage.free(dir, Storage.info(app, u).name)
+                        val temp = File(dir, ".${target.name}.adding")
+                        app.contentResolver.openInputStream(u)!!.use { inp -> temp.outputStream().use { inp.copyTo(it, 256 * 1024) } }
+                        if (!temp.renameTo(target)) { temp.delete(); null } else target
+                    }.getOrNull()
+                }
+                if (f != null) { recentlyAdded += f.path; sharedVersion++ }
+                importProgress = (i + 1) to uris.size
+            }
+            importProgress = null
+            updateService()
+        }
+    }
+
+    /** Copies photos and videos into the Gallery. Shows how many were saved. */
+    fun saveToGallery(files: List<File>, quiet: Boolean = false) {
+        val media = files.filter { it.isFile && Storage.isMedia(it.name) }
+        if (media.isEmpty()) {
+            if (!quiet) android.widget.Toast.makeText(app, "Only photos and videos can go to the Gallery.", android.widget.Toast.LENGTH_SHORT).show()
+            return
+        }
+        scope.launch {
+            val ok = withContext(Dispatchers.IO) { media.count { f -> runCatching { Storage.publishToGallery(app, f) }.isSuccess } }
+            if (!quiet || ok < media.size) android.widget.Toast.makeText(app,
+                if (ok == media.size) "Saved $ok to your Gallery" else "Saved $ok of ${media.size} to your Gallery",
+                android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun removeShared(files: List<File>) {
+        for (f in files) f.deleteRecursively()
+        sharedVersion++
     }
 
     fun startSharing() {

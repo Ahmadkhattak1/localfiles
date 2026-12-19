@@ -112,6 +112,8 @@ class AndroidHost(private val state: AppState) : ServerHost {
         main.post {
             state.transfers.addReceived(file.name, clientName, where, size)
             LocalFilesService.received(state.app, clientName, file.name, where)
+            if (state.settings.saveToGallery && Storage.isMedia(file.name)) state.saveToGallery(listOf(file), quiet = true)
+            if (file.parentFile?.absolutePath == state.sharedDir.absolutePath) { state.recentlyAdded += file.path; state.sharedVersion++ }
         }
     }
 }

@@ -37,6 +37,7 @@ final class FileServer {
         var offset: Int64 = 0
         var touched = Date()
         var busy = false
+        var clientName = ""
         init(id: String, rootId: String, dir: URL, name: String, temp: URL, size: Int64, mtime: Int64?, overwrite: Bool) {
             self.id = id; self.rootId = rootId; self.dir = dir; self.name = name; self.temp = temp
             self.size = size; self.mtime = mtime; self.overwrite = overwrite
@@ -142,6 +143,18 @@ final class FileServer {
 
     /// Whether another device is downloading from here right now.
     var serving: Bool { locked { outgoing.values.contains { $0.streams > 0 } } }
+
+    /// A file another device is sending here (resumable uploads), for the Transfers list.
+    struct Incoming { let id: String; let name: String; let clientName: String; let size: Int64; let offset: Int64; let active: Bool }
+
+    func incomingSnapshot() -> [Incoming] {
+        locked {
+            uploads.values.map { u in
+                Incoming(id: u.id, name: u.name, clientName: u.clientName, size: u.size, offset: u.offset,
+                         active: u.busy || Date().timeIntervalSince(u.touched) < 30)
+            }
+        }
+    }
 
     func serveBegan(_ key: String, name: String, clientName: String, size: Int64) {
         locked {
@@ -292,7 +305,7 @@ final class FileServer {
         case ("GET", "/api/thumb"):
             return try thumb(req)
         case ("POST", "/api/upload/start"):
-            return try uploadStart(body)
+            return try uploadStart(body, session)
         case ("GET", "/api/upload/status"):
             guard let u = locked({ uploads[req.q("id")] }) else { throw HTTPError(404, "Upload not found") }
             return .json(200, ["offset": u.offset, "size": u.size])
@@ -786,7 +799,7 @@ final class FileServer {
         return target
     }
 
-    private func uploadStart(_ body: Data) throws -> HTTPResponse {
+    private func uploadStart(_ body: Data, _ s: Session) throws -> HTTPResponse {
         let j = Self.json(body)
         locked {
             for (k, u) in uploads where Date().timeIntervalSince(u.touched) > 86400 {
@@ -808,6 +821,7 @@ final class FileServer {
         let id = Self.randomToken(18)
         let u = UploadSession(id: id, rootId: r.id, dir: dir, name: name, temp: uploadTempDir.appendingPathComponent(id + ".lfpart"),
                               size: size, mtime: (j["mtime"] as? NSNumber)?.int64Value, overwrite: j["overwrite"] as? Bool == true)
+        u.clientName = s.clientName
         FileManager.default.createFile(atPath: u.temp.path, contents: nil)
         if size == 0 {
             let final = try finish(u)

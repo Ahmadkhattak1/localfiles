@@ -1,10 +1,12 @@
 #if os(iOS)
 import BackgroundTasks
+import Photos
 import PhotosUI
 import QuickLook
 import QuickLookThumbnailing
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 // MARK: - Keep going with the screen off
 
@@ -219,6 +221,12 @@ extension AppModel {
         return (try? fm.moveItem(at: staged, to: dest)) != nil ? dest : nil
     }
 
+    /// Photos and videos other devices send here also go into the Photos library (if that's on).
+    func autoSaveToPhotos(_ file: URL) {
+        guard Settings.saveReceivedToPhotos, PhotoSaver.isMedia(file) else { return }
+        Task { _ = await PhotoSaver.save([file]) }
+    }
+
     /// Deletes files from this iPhone's shared folder.
     func removeShared(_ urls: [URL]) {
         for u in urls { try? FileManager.default.removeItem(at: u) }
@@ -247,56 +255,29 @@ struct ActionTile: View {
     }
 }
 
-/// "Send to a device" and "Share from this iPhone" at the top of the Devices screen.
+/// The way into this iPhone's shared files, at the top of the Devices screen.
 struct PhoneActions: View {
     @EnvironmentObject var model: AppModel
-    @State private var pickPhotos = false
-    @State private var pickFiles = false
-    @State private var photos: [PhotosPickerItem] = []
     @State private var sharedCount = 0
-    @State private var askKind = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 12) {
-                Button { askKind = true } label: {
-                    ActionTile(title: "Send to a device", systemImage: "paperplane.fill")
+        Button { model.requestedTab = .share } label: {
+            HStack(spacing: 14) {
+                Image(systemName: "square.and.arrow.up.on.square.fill").font(.system(size: 24, weight: .semibold))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Share files from this iPhone").font(.headline).lineLimit(1).minimumScaleFactor(0.8)
+                    Text(sharedCount == 0 ? "Add photos and files for your devices" : "\(sharedCount) shared")
+                        .font(.caption).opacity(0.8).lineLimit(1)
                 }
-                .buttonStyle(.plain)
-                Button { model.requestedTab = .share } label: {
-                    ActionTile(title: sharedCount > 0 ? "Shared files (\(sharedCount))" : "Share files", systemImage: "square.and.arrow.up.on.square.fill", tint: .green)
-                }
-                .buttonStyle(.plain)
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).opacity(0.6)
             }
-            if let p = model.importProgress {
-                HStack(spacing: 10) {
-                    ProgressView(value: Double(p.done), total: Double(max(p.total, 1)))
-                    Text("Preparing \(p.done)/\(p.total)").font(.caption.monospacedDigit()).foregroundStyle(.secondary).fixedSize()
-                }
-            }
+            .foregroundStyle(Color.accentColor)
+            .padding(16)
+            .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color.accentColor.opacity(0.12)))
+            .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         }
-        .confirmationDialog("What do you want to send?", isPresented: $askKind, titleVisibility: .visible) {
-            Button("Photos and videos") { pickPhotos = true }
-            Button("Files") { pickFiles = true }
-        } message: {
-            Text("Next you pick the device. Sending keeps going if you lock your iPhone.")
-        }
-        .photosPicker(isPresented: $pickPhotos, selection: $photos, matching: .any(of: [.images, .videos]), preferredItemEncoding: .current)
-        .fileImporter(isPresented: $pickFiles, allowedContentTypes: [.item], allowsMultipleSelection: true) { r in
-            guard case let .success(urls) = r else { return }
-            Task {
-                let staged = await model.importFiles(urls, share: false)
-                if !staged.isEmpty { model.pendingSend = staged }
-            }
-        }
-        .onChange(of: photos) { items in
-            guard !items.isEmpty else { return }
-            photos = []
-            Task {
-                let staged = await model.importMedia(items, share: false)
-                if !staged.isEmpty { model.pendingSend = staged }
-            }
-        }
+        .buttonStyle(.plain)
         .onAppear(perform: count)
         .onChange(of: model.filesVersion) { _ in count() }
     }
@@ -327,19 +308,22 @@ struct SharedFilesView: View {
     @State private var photos: [PhotosPickerItem] = []
     @State private var pickFiles = false
     @State private var preview: URL?
+    @State private var selecting = false
     @State private var selection = Set<String>()
-    @State private var editMode: EditMode = .inactive
-    @State private var confirmRemoveAll = false
-    @State private var confirmRemoveSelected = false
+    @State private var confirmRemove = false
+    @State private var showInfo = false
+    @State private var note: String?
 
     private var isTop: Bool { folder.standardizedFileURL.path == Settings.documentsURL.standardizedFileURL.path }
     private var totalSize: Int64 { items.reduce(0) { $0 + $1.size } }
+    private var chosen: [LocalItem] { items.filter { selection.contains($0.id) } }
+    private let columns = [GridItem(.adaptive(minimum: 100), spacing: 4)]
 
     var body: some View {
-        List(selection: $selection) {
-            if isTop {
-                Section { status }
-                Section {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                if isTop {
+                    status
                     HStack(spacing: 12) {
                         PhotosPicker(selection: $photos, matching: .any(of: [.images, .videos]), preferredItemEncoding: .current) {
                             ActionTile(title: "Photos & videos", systemImage: "photo.on.rectangle.angled")
@@ -348,71 +332,59 @@ struct SharedFilesView: View {
                         Button { pickFiles = true } label: { ActionTile(title: "Files", systemImage: "folder.fill.badge.plus") }
                             .buttonStyle(.plain)
                     }
-                    .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
-                    .listRowBackground(Color.clear)
                     if let p = model.importProgress {
                         VStack(alignment: .leading, spacing: 6) {
                             Text("Adding \(p.done) of \(p.total)…").font(.callout)
                             ProgressView(value: Double(p.done), total: Double(max(p.total, 1)))
                         }
                     }
-                } footer: {
-                    Text("Added files show up on your other devices straight away. They're copies, so removing them here doesn't touch your Photos library.")
                 }
-            }
-            Section {
+                if let note { Text(note).font(.callout).foregroundStyle(.secondary) }
                 if items.isEmpty {
-                    Text(isTop ? "Nothing shared yet. Add photos or files above." : "This folder is empty.")
-                        .foregroundStyle(.secondary)
-                }
-                ForEach(items) { item in row(item).tag(item.id) }
-                    .onDelete { idx in model.removeShared(idx.map { items[$0].url }) }
-            } header: {
-                if !items.isEmpty {
-                    Text("\(isTop ? "Shared files" : folder.lastPathComponent) · \(items.count) item\(items.count == 1 ? "" : "s") · \(Fmt.bytes(totalSize))")
+                    Text(isTop ? "Nothing shared yet." : "This folder is empty.").foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity).padding(.vertical, 30)
+                } else {
+                    Text("\(items.count) item\(items.count == 1 ? "" : "s") · \(Fmt.bytes(totalSize))")
+                        .font(.footnote).foregroundStyle(.secondary)
+                    LazyVGrid(columns: columns, spacing: 4) {
+                        ForEach(items) { tile($0) }
+                    }
                 }
             }
+            .padding(16)
         }
-        .environment(\.editMode, $editMode)
-        .navigationTitle(isTop ? "Share files" : folder.lastPathComponent)
+        .navigationTitle(isTop ? "Shared files" : folder.lastPathComponent)
         .toolbar {
             ToolbarItemGroup(placement: .navigationBarTrailing) {
                 if !items.isEmpty {
-                    Button(editMode.isEditing ? "Done" : "Select") {
-                        withAnimation { editMode = editMode.isEditing ? .inactive : .active; selection = [] }
-                    }
+                    Button(selecting ? "Done" : "Select") { selecting.toggle(); selection = [] }
                 }
-                if isTop {
-                    Menu {
-                        NavigationLink { ShareView() } label: { Label("Sharing settings", systemImage: "gearshape") }
-                        if !items.isEmpty {
-                            Button(role: .destructive) { confirmRemoveAll = true } label: { Label("Remove all files", systemImage: "trash") }
-                        }
-                    } label: { Label("More", systemImage: "ellipsis.circle") }
+                if isTop && !selecting {
+                    NavigationLink { ShareView() } label: { Label("Settings", systemImage: "gearshape") }
                 }
             }
             ToolbarItemGroup(placement: .bottomBar) {
-                if editMode.isEditing {
-                    Button("Select all") { selection = Set(items.map(\.id)) }
-                    Spacer()
-                    Button(role: .destructive) { confirmRemoveSelected = true } label: {
-                        Text(selection.isEmpty ? "Remove" : "Remove \(selection.count)")
+                if selecting {
+                    Button(selection.count == items.count ? "None" : "All") {
+                        selection = selection.count == items.count ? [] : Set(items.map(\.id))
                     }
-                    .disabled(selection.isEmpty)
+                    Spacer()
+                    Button { Task { await saveToPhotos(chosen.map(\.url)) } } label: { Label("Save to Photos", systemImage: "photo.badge.arrow.down") }
+                        .disabled(!chosen.contains { PhotoSaver.isMedia($0.url) })
+                    Spacer()
+                    Button(role: .destructive) { confirmRemove = true } label: { Label("Remove", systemImage: "trash") }
+                        .disabled(selection.isEmpty)
                 }
             }
         }
-        .confirmationDialog("Remove all \(items.count) shared items from this iPhone?", isPresented: $confirmRemoveAll, titleVisibility: .visible) {
-            Button("Remove all", role: .destructive) { model.removeShared(items.map(\.url)) }
-        } message: {
-            Text("This frees \(Fmt.bytes(totalSize)). Your other devices won't see these files any more. Photos in your library are not affected.")
-        }
-        .confirmationDialog("Remove \(selection.count) item\(selection.count == 1 ? "" : "s")?", isPresented: $confirmRemoveSelected, titleVisibility: .visible) {
+        .confirmationDialog("Remove \(selection.count) item\(selection.count == 1 ? "" : "s") from this iPhone?", isPresented: $confirmRemove, titleVisibility: .visible) {
             Button("Remove", role: .destructive) {
-                model.removeShared(items.filter { selection.contains($0.id) }.map(\.url))
+                model.removeShared(chosen.map(\.url))
                 selection = []
-                editMode = .inactive
+                selecting = false
             }
+        } message: {
+            Text("Your other devices won't see them any more. Your Photos library isn't affected.")
         }
         .fileImporter(isPresented: $pickFiles, allowedContentTypes: [.item], allowsMultipleSelection: true) { r in
             guard case let .success(urls) = r else { return }
@@ -428,59 +400,74 @@ struct SharedFilesView: View {
         .task(id: model.filesVersion) { await load() }
     }
 
-    @ViewBuilder private var status: some View {
-        if model.sharing {
-            VStack(alignment: .leading, spacing: 6) {
-                Label("Your devices can see these files", systemImage: "checkmark.circle.fill")
-                    .font(.headline).foregroundStyle(.green)
-                Text("This iPhone appears as \"\(model.deviceName)\" · PIN \(model.pin)")
-                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                Text("Keep LocalFiles open while another device starts downloading. Once files are moving they keep going if you lock your iPhone.")
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+    /// One line: on or off, and the PIN. Details only when asked for.
+    private var status: some View {
+        HStack(spacing: 8) {
+            Circle().fill(model.sharing ? Color.green : Color.orange).frame(width: 9, height: 9)
+            if model.sharing {
+                Text("Visible to your devices").font(.subheadline.weight(.semibold))
+                Text("PIN \(model.pin)").font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
+            } else {
+                Text("Sharing is off").font(.subheadline.weight(.semibold))
             }
-            .padding(.vertical, 2)
-        } else {
-            VStack(alignment: .leading, spacing: 8) {
-                Label("Sharing is off", systemImage: "exclamationmark.circle.fill").font(.headline).foregroundStyle(.orange)
-                Text("Turn it on so your other devices can see and download these files.")
-                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                Button("Turn on sharing") { model.startSharing() }.buttonStyle(.borderedProminent)
+            Spacer(minLength: 4)
+            if model.sharing {
+                Button { showInfo = true } label: { Image(systemName: "info.circle") }
+                    .popover(isPresented: $showInfo) {
+                        Text("Your devices see these files as \"\(model.deviceName)\". Keep LocalFiles open while one starts downloading; once files are moving they keep going if you lock your iPhone.")
+                            .padding().frame(maxWidth: 320).fixedSize(horizontal: false, vertical: true)
+                    }
+            } else {
+                Button("Turn on") { model.startSharing() }.buttonStyle(.borderedProminent).controlSize(.small)
             }
-            .padding(.vertical, 2)
         }
+        .lineLimit(1)
     }
 
-    @ViewBuilder private func row(_ item: LocalItem) -> some View {
-        let label = HStack(spacing: 12) {
-            Thumb(url: item.url, isDir: item.isDir)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(item.isDir && item.name == "Received" && isTop ? "Received from your devices" : item.name)
-                    .lineLimit(1).truncationMode(.middle)
-                HStack(spacing: 6) {
-                    Text(item.isDir ? "\(item.count) item\(item.count == 1 ? "" : "s") · \(Fmt.bytes(item.size))" : Fmt.bytes(item.size))
-                    if model.recentlyAdded.contains(item.url.standardizedFileURL.path) {
-                        Text("New").font(.caption2.weight(.bold)).padding(.horizontal, 6).padding(.vertical, 1)
-                            .background(Capsule().fill(Color.accentColor.opacity(0.18))).foregroundStyle(Color.accentColor)
-                    }
-                }
-                .font(.caption).foregroundStyle(.secondary)
+    @ViewBuilder private func tile(_ item: LocalItem) -> some View {
+        let picked = selection.contains(item.id)
+        let face = ZStack(alignment: .topTrailing) {
+            GridThumb(item: item, isReceived: isTop && item.isDir && item.name == "Received")
+            if model.recentlyAdded.contains(item.url.standardizedFileURL.path) && !selecting {
+                Text("New").font(.caption2.weight(.bold)).padding(.horizontal, 6).padding(.vertical, 2)
+                    .background(Capsule().fill(Color.accentColor)).foregroundStyle(.white).padding(5)
+            }
+            if selecting {
+                Image(systemName: picked ? "checkmark.circle.fill" : "circle")
+                    .font(.title3).foregroundStyle(picked ? Color.accentColor : .white)
+                    .shadow(radius: 2).padding(5)
             }
         }
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Color.accentColor, lineWidth: picked ? 3 : 0))
         Group {
-            if item.isDir {
-                NavigationLink { SharedFilesView(folder: item.url) } label: { label }
+            if item.isDir && !selecting {
+                NavigationLink { SharedFilesView(folder: item.url) } label: { face }.buttonStyle(.plain)
             } else {
-                Button { if !editMode.isEditing { preview = item.url } } label: { label.contentShape(Rectangle()) }
-                    .buttonStyle(.plain)
+                Button {
+                    if selecting { if picked { selection.remove(item.id) } else { selection.insert(item.id) } }
+                    else { preview = item.url }
+                } label: { face }
+                .buttonStyle(.plain)
             }
         }
         .contextMenu {
             if !item.isDir {
                 Button { preview = item.url } label: { Label("Preview", systemImage: "eye") }
                 ShareLink(item: item.url) { Label("Share…", systemImage: "square.and.arrow.up") }
+                if PhotoSaver.isMedia(item.url) {
+                    Button { Task { await saveToPhotos([item.url]) } } label: { Label("Save to Photos", systemImage: "photo.badge.arrow.down") }
+                }
             }
-            Button(role: .destructive) { model.removeShared([item.url]) } label: { Label("Remove from this iPhone", systemImage: "trash") }
+            Button(role: .destructive) { model.removeShared([item.url]) } label: { Label("Remove", systemImage: "trash") }
         }
+    }
+
+    private func saveToPhotos(_ urls: [URL]) async {
+        let r = await PhotoSaver.save(urls)
+        if r.denied { note = "LocalFiles can't add to Photos. Allow it in Settings › LocalFiles › Photos." }
+        else { note = "Saved \(r.saved) to Photos." }
+        selection = []
+        selecting = false
     }
 
     private func load() async {
@@ -504,36 +491,69 @@ struct SharedFilesView: View {
                 size = 0
                 let en = fm.enumerator(at: u, includingPropertiesForKeys: [.fileSizeKey], options: [.skipsHiddenFiles])
                 while let f = en?.nextObject() as? URL { size += Int64((try? f.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) }
+                if count == 0 { continue } // an empty Received folder is just noise
             }
             out.append(LocalItem(url: u, isDir: isDir, size: size, date: v?.creationDate ?? v?.contentModificationDate ?? .distantPast, count: count))
         }
-        // Folders last, newest files first.
+        // Newest first, folders last.
         return out.sorted { a, b in a.isDir != b.isDir ? !a.isDir : a.date > b.date }
     }
 }
 
-/// A small square preview of a local file.
-struct Thumb: View {
-    let url: URL
-    let isDir: Bool
+/// A square tile: the picture for photos and videos, an icon and name for anything else.
+struct GridThumb: View {
+    let item: LocalItem
+    var isReceived = false
     @State private var image: UIImage?
 
     var body: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.secondary.opacity(0.12))
-            if let image {
-                Image(uiImage: image).resizable().scaledToFill()
-            } else {
-                Image(systemName: isDir ? "folder.fill" : "doc").foregroundStyle(.secondary)
+        Color.secondary.opacity(0.12)
+            .aspectRatio(1, contentMode: .fit)
+            .overlay {
+                if let image {
+                    Image(uiImage: image).resizable().scaledToFill()
+                } else {
+                    VStack(spacing: 6) {
+                        Image(systemName: item.isDir ? "folder.fill" : "doc.fill").font(.title2).foregroundStyle(.secondary)
+                        Text(isReceived ? "Received" : item.name).font(.caption2).lineLimit(2).multilineTextAlignment(.center)
+                            .foregroundStyle(.primary).padding(.horizontal, 6)
+                    }
+                }
             }
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .task(id: item.url) {
+                guard !item.isDir else { return }
+                let req = QLThumbnailGenerator.Request(fileAt: item.url, size: CGSize(width: 200, height: 200), scale: UIScreen.main.scale,
+                                                       representationTypes: .thumbnail)
+                if let rep = try? await QLThumbnailGenerator.shared.generateBestRepresentation(for: req) { image = rep.uiImage }
+            }
+    }
+}
+
+/// Puts photos and videos into the Photos library (add-only permission).
+enum PhotoSaver {
+    static func isMedia(_ url: URL) -> Bool {
+        guard let t = UTType(filenameExtension: url.pathExtension) else { return false }
+        return t.conforms(to: .image) || t.conforms(to: .movie)
+    }
+
+    /// Saves the photos and videos among `urls`. `denied` is true when Photos access is off.
+    static func save(_ urls: [URL]) async -> (saved: Int, denied: Bool) {
+        let media = urls.filter(isMedia)
+        guard !media.isEmpty else { return (0, false) }
+        let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
+        guard status == .authorized || status == .limited else { return (0, true) }
+        var saved = 0
+        for u in media {
+            let isVideo = UTType(filenameExtension: u.pathExtension)?.conforms(to: .movie) == true
+            do {
+                try await PHPhotoLibrary.shared().performChanges {
+                    PHAssetCreationRequest.forAsset().addResource(with: isVideo ? .video : .photo, fileURL: u, options: nil)
+                }
+                saved += 1
+            } catch {}
         }
-        .frame(width: 44, height: 44)
-        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .task(id: url) {
-            guard !isDir else { return }
-            let req = QLThumbnailGenerator.Request(fileAt: url, size: CGSize(width: 88, height: 88), scale: 1, representationTypes: .thumbnail)
-            if let rep = try? await QLThumbnailGenerator.shared.generateBestRepresentation(for: req) { image = rep.uiImage }
-        }
+        return (saved, false)
     }
 }
 

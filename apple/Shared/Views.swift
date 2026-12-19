@@ -71,6 +71,12 @@ struct LocalFilesApp: App {
                     #endif
                     // Files shared to LocalFiles from another app ("Open in" / share sheet).
                     guard url.isFileURL else { return }
+                    #if os(iOS)
+                    // On iPhone they join the shared files, like a shared drive.
+                    model.requestedTab = .share
+                    Task { _ = await model.importFiles([url], share: true) }
+                    return
+                    #endif
                     model.pendingSend = [url]
                 }
                 .sheet(isPresented: Binding(get: { !model.pendingSend.isEmpty }, set: { if !$0 { model.cleanOutbox(model.pendingSend); model.pendingSend = [] } })) {
@@ -581,6 +587,16 @@ struct ShareView: View {
                 }
                 Text(clipboardHint).font(.caption).foregroundStyle(.secondary)
             }
+            #if os(iOS)
+            Section {
+                Toggle(isOn: Binding(get: { Settings.saveReceivedToPhotos }, set: { Settings.saveReceivedToPhotos = $0; model.objectWillChange.send() })) {
+                    HStack(spacing: 4) {
+                        Text("Save received photos to Photos")
+                        InfoButton("Photos and videos your other devices send to this iPhone are also added to your Photos library, so other apps can use them. They stay in Shared files too.")
+                    }
+                }
+            }
+            #endif
             Section {
                 ForEach(model.sharedFolders, id: \.self) { f in
                     HStack {

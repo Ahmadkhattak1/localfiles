@@ -108,7 +108,8 @@ targets:
             LSHandlerRank: Alternate
             LSItemContentTypes: [public.item, public.content, public.data]
         LSSupportsOpeningDocumentsInPlace: true
-        NSPhotoLibraryUsageDescription: Pick photos and videos to send to your other devices.
+        NSPhotoLibraryUsageDescription: Pick photos and videos to share with your other devices.
+        NSPhotoLibraryAddUsageDescription: Photos and videos your other devices send to this iPhone are saved to your library.
         # Transfers keep going with the screen locked (iOS 26 continued-processing tasks).
         BGTaskSchedulerPermittedIdentifiers: ["$(PRODUCT_BUNDLE_IDENTIFIER).work.*"]
         UIBackgroundModes: [processing]

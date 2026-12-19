@@ -83,6 +83,12 @@ struct Settings {
         set { save("syncPairs", newValue) }
     }
 
+    /// iPhone: also put photos and videos other devices send here into the Photos library.
+    static var saveReceivedToPhotos: Bool {
+        get { d.object(forKey: "saveReceivedToPhotos") as? Bool ?? true }
+        set { d.set(newValue, forKey: "saveReceivedToPhotos") }
+    }
+
     static var showHidden: Bool {
         get { d.bool(forKey: "showHidden") }
         set { d.set(newValue, forKey: "showHidden") }
@@ -153,6 +159,8 @@ final class Transfer: ObservableObject, Identifiable {
         switch (state, origin) {
         case (.running, .peerDownloading):
             return "\(peerName) is downloading it · " + (total > 0 ? "\(Fmt.bytes(done)) of \(Fmt.bytes(total))" : Fmt.bytes(done))
+        case (.running, .peerSent):
+            return "Receiving from \(peerName) · " + (total > 0 ? "\(Fmt.bytes(done)) of \(Fmt.bytes(total))" : Fmt.bytes(done))
         case (.running, _): return total > 0 ? "\(Fmt.bytes(done)) of \(Fmt.bytes(total))" : Fmt.bytes(done)
         case (.done, .peerDownloading): return "\(peerName) downloaded it · \(Fmt.bytes(total))"
         case (.done, .peerSent):
@@ -211,6 +219,7 @@ final class AppModel: ObservableObject {
     /// Files added in this session, by path, so the list can mark them as new.
     @Published var recentlyAdded: Set<String> = []
     private var servedRows: [String: Transfer] = [:]
+    private var incomingRows: [String: Transfer] = [:]
     private var workTimer: Timer?
     private var arrivals: [String] = []
     private var arrivalClear: Task<Void, Never>?
@@ -590,6 +599,9 @@ final class AppModel: ObservableObject {
         transfers.insert(t, at: 0)
         recentlyAdded.insert(file.standardizedFileURL.path)
         filesVersion += 1
+        #if os(iOS)
+        autoSaveToPhotos(file)
+        #endif
         arrivals.append(file.lastPathComponent)
         let n = arrivals.count
         arrivalNote = n == 1 ? "\(client) sent you \(arrivals[0])" : "\(client) sent you \(n) files"
@@ -630,6 +642,24 @@ final class AppModel: ObservableObject {
             }
             let live = Set(snapshot.map(\.key))
             servedRows = servedRows.filter { live.contains($0.key) }
+
+            // Files other devices are sending here. When one finishes, received() adds its "done" row.
+            var seen = Set<String>()
+            for i in server.incomingSnapshot() where i.active {
+                seen.insert(i.id)
+                let t: Transfer
+                if let e = incomingRows[i.id] { t = e } else {
+                    t = Transfer(name: i.name, isDownload: true, peerName: i.clientName, localURL: nil, origin: .peerSent)
+                    incomingRows[i.id] = t
+                    transfers.insert(t, at: 0)
+                }
+                if t.done != i.offset { t.done = i.offset }
+                if t.total != i.size { t.total = i.size }
+            }
+            for (id, t) in incomingRows where !seen.contains(id) {
+                transfers.removeAll { $0 === t }
+                incomingRows[id] = nil
+            }
         }
         #if os(iOS)
         let running = transfers.filter { $0.state == .running }
