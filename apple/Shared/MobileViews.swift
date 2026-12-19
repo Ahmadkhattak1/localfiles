@@ -454,9 +454,15 @@ struct SharedFilesView: View {
             .tint(.green)
             .padding(14)
             Divider().padding(.leading, 14)
+            Toggle(isOn: Binding(get: { model.clipboardEnabled }, set: model.setClipboardEnabled)) {
+                Label("Share clipboard", systemImage: "doc.on.clipboard")
+            }
+            .tint(.green)
+            .padding(14)
+            Divider().padding(.leading, 14)
             NavigationLink { ShareView() } label: {
                 HStack {
-                    Label("PIN, name, clipboard and more", systemImage: "gearshape")
+                    Label("Name, PIN and trusted devices", systemImage: "gearshape")
                     Spacer()
                     Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
                 }
