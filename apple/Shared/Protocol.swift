@@ -177,3 +177,16 @@ enum Fmt {
         a.isEmpty ? b : (b.isEmpty ? a : "\(a)/\(b)")
     }
 }
+
+/// "iPhone", "iPad" or "Mac", for text that names this device. Safe to read from any thread.
+let deviceKind: String = {
+    #if os(iOS)
+    var u = utsname()
+    uname(&u)
+    var model = withUnsafeBytes(of: &u.machine) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+    if let sim = ProcessInfo.processInfo.environment["SIMULATOR_MODEL_IDENTIFIER"] { model = sim }
+    return model.hasPrefix("iPad") ? "iPad" : "iPhone"
+    #else
+    return "Mac"
+    #endif
+}()

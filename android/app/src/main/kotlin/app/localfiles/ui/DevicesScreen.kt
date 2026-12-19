@@ -2,6 +2,8 @@ package app.localfiles.ui
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.material.icons.outlined.PhoneAndroid
 import androidx.compose.material3.Button
 import androidx.compose.material3.OutlinedButton
@@ -111,7 +113,8 @@ fun DevicesScreen(modifier: Modifier) {
         },
         snackbarHost = { SnackbarHost(snack) },
     ) { pad ->
-        Column(Modifier.padding(pad).fillMaxSize()) {
+        // On tablets the list stays a readable width, centered.
+        Column(Modifier.padding(pad).fillMaxSize().wrapContentWidth().widthIn(max = 720.dp)) {
             if (st.pendingShare.isNotEmpty()) {
                 Surface(color = MaterialTheme.colorScheme.primaryContainer, modifier = Modifier.fillMaxWidth()) {
                     Row(Modifier.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -173,10 +176,15 @@ fun DevicesScreen(modifier: Modifier) {
                     items(others, key = { it.id }) { p -> PeerItem(p, st, connecting == p.id, { open(p) }) }
                     // Found or connected: finding more is a small row, not the big buttons.
                     item {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
-                            TextButton({ st.discovery.scan() }, enabled = !st.discovery.scanning) { Text(if (st.discovery.scanning) "Scanning…" else "Scan network") }
-                            Spacer(Modifier.width(8.dp))
-                            TextButton({ addError = null; adding = true }) { Text("Add by address") }
+                        Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally)) {
+                            OutlinedButton({ st.discovery.scan() }, enabled = !st.discovery.scanning, contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)) {
+                                Icon(Icons.Outlined.WifiFind, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp))
+                                Text(if (st.discovery.scanning) "Scanning…" else "Scan network", maxLines = 1)
+                            }
+                            OutlinedButton({ addError = null; adding = true }, contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)) {
+                                Icon(Icons.Outlined.Add, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp))
+                                Text("Add by address", maxLines = 1)
+                            }
                         }
                     }
                 }

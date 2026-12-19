@@ -165,7 +165,7 @@ final class Transfer: ObservableObject, Identifiable {
         case (.done, .peerDownloading): return "\(peerName) downloaded it · \(Fmt.bytes(total))"
         case (.done, .peerSent):
             #if os(iOS)
-            return "Received · in Files › On My iPhone › LocalFiles"
+            return "Received · in Files › On My \(deviceKind) › LocalFiles"
             #else
             return "Received · saved to \(localURL?.path ?? "")"
             #endif
@@ -373,7 +373,7 @@ final class AppModel: ObservableObject {
             let url = URL(fileURLWithPath: path, isDirectory: true)
             var name = url.lastPathComponent.isEmpty ? path : url.lastPathComponent
             #if os(iOS)
-            if i == 0 { name = "LocalFiles (On My iPhone)" }
+            if i == 0 { name = "LocalFiles (On My \(deviceKind))" }
             #endif
             var unique = name
             var n = 2

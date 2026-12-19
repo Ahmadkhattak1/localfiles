@@ -221,6 +221,20 @@ struct InfoButton: View {
 // MARK: - Devices
 
 /// A small green dot before the text.
+/// A tight icon + text pair for small buttons (Label spreads them apart inside lists).
+struct SmallAction: View {
+    let icon: String
+    let text: String
+    var body: some View {
+        HStack(spacing: 5) {
+            Image(systemName: icon).imageScale(.small)
+            Text(text).lineLimit(1)
+        }
+        .font(.subheadline.weight(.medium))
+        .padding(.horizontal, 4)
+    }
+}
+
 struct StatusLabelStyle: LabelStyle {
     func makeBody(configuration: Configuration) -> some View {
         HStack(spacing: 4) {
@@ -338,21 +352,21 @@ struct DevicesView: View {
             }
             #if os(iOS)
             Section {
-                if !(discovery.peers.isEmpty && incomingOnly.isEmpty) {
-                    // Found or connected: finding more is a small row, not the big empty-state buttons.
-                    HStack(spacing: 18) {
-                        Button { Task { await scan() } } label: { Label("Scan network", systemImage: "magnifyingglass") }
-                            .disabled(discovery.scanning)
-                        Button { askAddress = true } label: { Label("Add by IP", systemImage: "plus") }
+                VStack(spacing: 14) {
+                    if !(discovery.peers.isEmpty && incomingOnly.isEmpty) {
+                        // Found or connected: finding more is a pair of small buttons, not the big empty-state ones.
+                        HStack(spacing: 10) {
+                            Button { Task { await scan() } } label: { SmallAction(icon: "magnifyingglass", text: "Scan network") }
+                                .disabled(discovery.scanning)
+                            Button { askAddress = true } label: { SmallAction(icon: "plus", text: "Add by IP") }
+                        }
+                        .buttonStyle(.bordered).buttonBorderShape(.capsule).controlSize(.small)
                     }
-                    .buttonStyle(.borderless).font(.callout).lineLimit(1)
-                    .frame(maxWidth: .infinity)
-                }
-                HStack {
-                    Spacer()
                     SecureBadge(text: "Private and encrypted")
-                    Spacer()
                 }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 4)
+                .listRowSeparator(.hidden)
             }
             .listRowBackground(Color.clear)
             #endif
@@ -386,7 +400,7 @@ struct DevicesView: View {
         }
     }
 
-    private var thisDevice: String { LFProtocol.platform == "ios" ? "iPhone" : "Mac" }
+    private var thisDevice: String { deviceKind }
 
     /// One device. Connected ones say in plain words which way files can go.
     @ViewBuilder func peerRow(_ p: PeerInfo) -> some View {
@@ -644,7 +658,7 @@ struct ShareView: View {
                 Toggle(isOn: Binding(get: { Settings.saveReceivedToPhotos }, set: { Settings.saveReceivedToPhotos = $0; model.objectWillChange.send() })) {
                     HStack(spacing: 4) {
                         Text("Save received photos to Photos")
-                        InfoButton("Photos and videos your other devices send to this iPhone are also added to your Photos library, so other apps can use them. They stay in Shared files too.")
+                        InfoButton("Photos and videos your other devices send to this \(deviceKind) are also added to your Photos library, so other apps can use them. They stay in Shared files too.")
                     }
                 }
             }
@@ -679,7 +693,7 @@ struct ShareView: View {
                     #if os(macOS)
                     InfoButton("Other devices can browse everything inside these folders, and nothing outside them. Turn on Read-only to let them look and download, but not add, change or delete.")
                     #else
-                    InfoButton("iPhone apps can only share their own folder: Files › On My iPhone › LocalFiles. Keep LocalFiles open while another device starts downloading; once files are moving they keep going with the screen locked.")
+                    InfoButton("\(deviceKind) apps can only share their own folder: Files › On My \(deviceKind) › LocalFiles. Keep LocalFiles open while another device starts downloading; once files are moving they keep going with the screen locked.")
                     #endif
                 }
             }
@@ -864,7 +878,7 @@ struct SendPicker: View {
             if let message { Text(message).font(.callout).foregroundStyle(.red) }
             #if os(iOS)
             if !syncMode {
-                Text("Sending keeps going if you lock your iPhone. Follow it in Transfers.").font(.caption).foregroundStyle(.secondary)
+                Text("Sending keeps going if you lock your \(deviceKind). Follow it in Transfers.").font(.caption).foregroundStyle(.secondary)
             }
             #endif
             HStack { Spacer(); Button("Cancel") { model.cleanOutbox(model.pendingSend); model.pendingSend = []; model.pendingSyncFolder = nil; dismiss() } }

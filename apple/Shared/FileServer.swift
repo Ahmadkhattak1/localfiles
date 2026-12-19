@@ -723,7 +723,7 @@ final class FileServer {
     private func clipboardGet() throws -> HTTPResponse {
         guard clipboardEnabled else { throw HTTPError(403, "Clipboard sharing is off on this device") }
         guard let text = clipboardRead?() else {
-            throw HTTPError(409, LFProtocol.platform == "ios" ? "Open LocalFiles on the iPhone to use its clipboard" : "The clipboard can't be read right now")
+            throw HTTPError(409, LFProtocol.platform == "ios" ? "Open LocalFiles on the \(deviceKind) to use its clipboard" : "The clipboard can't be read right now")
         }
         return .json(200, ["text": text, "updatedAt": Int64(Date().timeIntervalSince1970 * 1000)])
     }
@@ -733,7 +733,7 @@ final class FileServer {
         let text = Self.json(body)["text"] as? String ?? ""
         guard text.utf8.count <= 1 << 20 else { throw HTTPError(413, "Too large") }
         guard clipboardWrite?(text) == true else {
-            throw HTTPError(409, LFProtocol.platform == "ios" ? "Open LocalFiles on the iPhone to use its clipboard" : "The clipboard can't be changed right now")
+            throw HTTPError(409, LFProtocol.platform == "ios" ? "Open LocalFiles on the \(deviceKind) to use its clipboard" : "The clipboard can't be changed right now")
         }
         return .json(200, ["ok": true])
     }

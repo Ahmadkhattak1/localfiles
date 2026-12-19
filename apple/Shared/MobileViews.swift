@@ -98,7 +98,7 @@ final class BackgroundKeeper {
                 Task { @MainActor in self?.attach(task) }
             }
             guard ok else { return }
-            let request = BGContinuedProcessingTaskRequest(identifier: id, title: title, subtitle: subtitle.isEmpty ? "Keeps going if you lock your iPhone" : subtitle)
+            let request = BGContinuedProcessingTaskRequest(identifier: id, title: title, subtitle: subtitle.isEmpty ? "Keeps going if you lock your \(deviceKind)" : subtitle)
             request.strategy = .fail
             do {
                 try BGTaskScheduler.shared.submit(request)
@@ -139,7 +139,7 @@ final class BackgroundKeeper {
             t.progress.totalUnitCount = tot
             t.progress.completedUnitCount = min(max(done, 0), tot)
             if title != lastTitle || !subtitle.isEmpty {
-                t.updateTitle(title, subtitle: subtitle.isEmpty ? "Keeps going if you lock your iPhone" : subtitle)
+                t.updateTitle(title, subtitle: subtitle.isEmpty ? "Keeps going if you lock your \(deviceKind)" : subtitle)
                 lastTitle = title
             }
         }
@@ -265,7 +265,7 @@ struct PhoneActions: View {
             HStack(spacing: 14) {
                 Image(systemName: "square.and.arrow.up.on.square.fill").font(.system(size: 24, weight: .semibold))
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Share files from this iPhone").font(.headline).lineLimit(1).minimumScaleFactor(0.8)
+                    Text("Share files from this \(deviceKind)").font(.headline).lineLimit(1).minimumScaleFactor(0.8)
                     Text(sharedCount == 0 ? "Add photos and files for your devices" : "\(sharedCount) shared")
                         .font(.caption).opacity(0.8).lineLimit(1)
                 }
@@ -395,7 +395,7 @@ struct SharedFilesView: View {
                 .background(.bar)
             }
         }
-        .confirmationDialog("Remove \(selection.count) item\(selection.count == 1 ? "" : "s") from this iPhone?", isPresented: $confirmRemove, titleVisibility: .visible) {
+        .confirmationDialog("Remove \(selection.count) item\(selection.count == 1 ? "" : "s") from this \(deviceKind)?", isPresented: $confirmRemove, titleVisibility: .visible) {
             Button("Remove", role: .destructive) {
                 model.removeShared(chosen.map(\.url))
                 selection = []
@@ -452,11 +452,11 @@ struct SharedFilesView: View {
         VStack(spacing: 0) {
             Toggle(isOn: Binding(get: { model.sharing }, set: { $0 ? model.startSharing() : model.stopSharing() })) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Share this iPhone").font(.headline)
+                    Text("Share this \(deviceKind)").font(.headline)
                     if model.sharing {
                         Text("Visible to your devices · PIN \(model.pin)").font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
                     } else {
-                        Text("Off: your devices can't see this iPhone").font(.subheadline).foregroundStyle(.secondary)
+                        Text("Off: your devices can't see this \(deviceKind)").font(.subheadline).foregroundStyle(.secondary)
                     }
                 }
             }

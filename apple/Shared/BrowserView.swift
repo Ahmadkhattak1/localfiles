@@ -399,7 +399,7 @@ struct BrowserView: View {
         let items = visible.filter { ids.contains($0.path) }
         guard !items.isEmpty else { return }
         #if os(iOS)
-        startBar(download: true, where: "From \(client.peer.name) to Files › On My iPhone › LocalFiles › Received")
+        startBar(download: true, where: "From \(client.peer.name) to Files › On My \(deviceKind) › LocalFiles › Received")
         #else
         startBar(download: true, where: "From \(client.peer.name) to your Downloads folder")
         #endif
