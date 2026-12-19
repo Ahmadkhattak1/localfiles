@@ -372,18 +372,27 @@ struct SharedFilesView: View {
                     Button(selecting ? "Done" : "Select") { selecting.toggle(); selection = [] }
                 }
             }
-            ToolbarItemGroup(placement: .bottomBar) {
-                if selecting {
+        }
+        // A bar above the tab bar while selecting (a toolbar .bottomBar is hidden behind the tab bar).
+        .safeAreaInset(edge: .bottom) {
+            if selecting {
+                HStack(spacing: 10) {
                     Button(selection.count == items.count ? "None" : "All") {
                         selection = selection.count == items.count ? [] : Set(items.map(\.id))
                     }
-                    Spacer()
-                    Button { Task { await saveToPhotos(chosen.map(\.url)) } } label: { Label("Save to Photos", systemImage: "photo.badge.arrow.down") }
+                    .buttonStyle(.bordered)
+                    Text(selection.isEmpty ? "Tap or drag to select" : "\(selection.count) selected")
+                        .font(.subheadline).foregroundStyle(.secondary).lineLimit(1).frame(maxWidth: .infinity)
+                    Button { Task { await saveToPhotos(chosen.map(\.url)) } } label: { Image(systemName: "photo.badge.arrow.down") }
+                        .buttonStyle(.bordered)
                         .disabled(!chosen.contains { PhotoSaver.isMedia($0.url) })
-                    Spacer()
+                        .accessibilityLabel("Save to Photos")
                     Button(role: .destructive) { confirmRemove = true } label: { Label("Remove", systemImage: "trash") }
+                        .buttonStyle(.borderedProminent).tint(.red)
                         .disabled(selection.isEmpty)
                 }
+                .padding(.horizontal, 14).padding(.vertical, 10)
+                .background(.bar)
             }
         }
         .confirmationDialog("Remove \(selection.count) item\(selection.count == 1 ? "" : "s") from this iPhone?", isPresented: $confirmRemove, titleVisibility: .visible) {
