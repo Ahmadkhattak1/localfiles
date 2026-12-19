@@ -125,10 +125,13 @@ struct Settings {
 @MainActor
 final class Transfer: ObservableObject, Identifiable {
     enum State { case running, done, failed, cancelled }
+    /// Who started it: this device, or another device downloading from / sending to this one.
+    enum Origin { case here, peerDownloading, peerSent }
     let id = UUID()
     let name: String
     let isDownload: Bool
     let peerName: String
+    let origin: Origin
     var localURL: URL?
     let cancelToken = CancelToken()
     @Published var done: Int64 = 0
@@ -136,21 +139,32 @@ final class Transfer: ObservableObject, Identifiable {
     @Published var state: State = .running
     @Published var error: String?
 
-    init(name: String, isDownload: Bool, peerName: String, localURL: URL?) {
+    init(name: String, isDownload: Bool, peerName: String, localURL: URL?, origin: Origin = .here) {
         self.name = name
         self.isDownload = isDownload
         self.peerName = peerName
         self.localURL = localURL
+        self.origin = origin
     }
 
     var fraction: Double? { total > 0 ? min(1, Double(done) / Double(total)) : nil }
     var title: String { "\(isDownload ? "From" : "To") \(peerName): \(name)" }
     var status: String {
-        switch state {
-        case .running: return total > 0 ? "\(Fmt.bytes(done)) of \(Fmt.bytes(total))" : Fmt.bytes(done)
-        case .done: return isDownload ? "Saved to \(localURL?.path ?? "")" : "Sent · \(Fmt.bytes(done))"
-        case .failed: return "Failed: \(error ?? "")"
-        case .cancelled: return "Cancelled"
+        switch (state, origin) {
+        case (.running, .peerDownloading):
+            return "\(peerName) is downloading it · " + (total > 0 ? "\(Fmt.bytes(done)) of \(Fmt.bytes(total))" : Fmt.bytes(done))
+        case (.running, _): return total > 0 ? "\(Fmt.bytes(done)) of \(Fmt.bytes(total))" : Fmt.bytes(done)
+        case (.done, .peerDownloading): return "\(peerName) downloaded it · \(Fmt.bytes(total))"
+        case (.done, .peerSent):
+            #if os(iOS)
+            return "Received · in Files › On My iPhone › LocalFiles"
+            #else
+            return "Received · saved to \(localURL?.path ?? "")"
+            #endif
+        case (.done, _): return isDownload ? "Saved to \(localURL?.path ?? "")" : "Sent · \(Fmt.bytes(done))"
+        case (.failed, _): return "Failed: \(error ?? "")"
+        case (.cancelled, .peerDownloading): return "\(peerName) stopped downloading"
+        case (.cancelled, _): return "Cancelled"
         }
     }
 }
@@ -188,6 +202,21 @@ final class AppModel: ObservableObject {
     @Published var connectedFrom: [FileServer.ActiveClient] = []
     /// A folder handed over by Finder's Services › Sync with LocalFiles, waiting for a device to be picked.
     @Published var pendingSyncFolder: URL?
+    /// Bumped whenever files in this device's shared folders change (added, received, removed).
+    @Published var filesVersion = 0
+    /// Short note about files that just arrived from another device, shown as a banner.
+    @Published var arrivalNote: String?
+    /// Photos and files being copied into the shared folder: (done, total).
+    @Published var importProgress: (done: Int, total: Int)?
+    /// Files added in this session, by path, so the list can mark them as new.
+    @Published var recentlyAdded: Set<String> = []
+    private var servedRows: [String: Transfer] = [:]
+    private var workTimer: Timer?
+    private var arrivals: [String] = []
+    private var arrivalClear: Task<Void, Never>?
+    #if os(iOS)
+    let keeper = BackgroundKeeper()
+    #endif
     /// Set to switch the main window to a tab (e.g. "View in Transfers" from a device window).
     @Published var requestedTab: AppTab?
     private var peerClipboard: [String: Bool] = [:]
@@ -222,6 +251,14 @@ final class AppModel: ObservableObject {
             Task { @MainActor in await self?.maintainLinks() }
         }
         Task { try? await Task.sleep(nanoseconds: 2_000_000_000); await maintainLinks() }
+        workTimer?.invalidate()
+        workTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.trackWork() }
+        }
+        #if os(iOS)
+        try? FileManager.default.removeItem(at: Self.outboxURL)
+        keeper.onExpire = { [weak self] in self?.cancelRunning() }
+        #endif
         #if os(macOS)
         clipTimer?.invalidate()
         clipTimer = Timer.scheduledTimer(withTimeInterval: 0.3, repeats: true) { [weak self] _ in
@@ -363,6 +400,9 @@ final class AppModel: ObservableObject {
                 if self.activity.count > 100 { self.activity.removeLast() }
                 self.connectedClients = self.server?.connectedClients ?? []
             }
+        }
+        s.onReceived = { [weak self] client, file in
+            Task { @MainActor in self?.received(file, from: client) }
         }
         s.onStateChange = { [weak self] ready, err in
             Task { @MainActor in
@@ -536,6 +576,86 @@ final class AppModel: ObservableObject {
         discovery.remove(id: p.id)
     }
 
+    // MARK: work in progress (other devices downloading from here, imports, background time)
+
+    /// Files arriving from another device: a Transfers row and a short banner.
+    private func received(_ file: URL, from client: String) {
+        let t = Transfer(name: file.lastPathComponent, isDownload: true, peerName: client, localURL: file, origin: .peerSent)
+        if let size = (try? file.resourceValues(forKeys: [.fileSizeKey]))?.fileSize { t.done = Int64(size); t.total = Int64(size) }
+        t.state = .done
+        transfers.insert(t, at: 0)
+        recentlyAdded.insert(file.standardizedFileURL.path)
+        filesVersion += 1
+        arrivals.append(file.lastPathComponent)
+        let n = arrivals.count
+        arrivalNote = n == 1 ? "\(client) sent you \(arrivals[0])" : "\(client) sent you \(n) files"
+        arrivalClear?.cancel()
+        arrivalClear = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 6_000_000_000)
+            guard !Task.isCancelled else { return }
+            self?.arrivals = []
+            self?.arrivalNote = nil
+        }
+    }
+
+    func dismissArrivalNote() { arrivals = []; arrivalNote = nil }
+
+    /// Runs every second: mirrors downloads other devices make from here into Transfers, and keeps
+    /// the app awake on iPhone while anything is moving.
+    private func trackWork() {
+        if let server {
+            let snapshot = server.outgoingSnapshot()
+            for o in snapshot {
+                let t: Transfer
+                if let e = servedRows[o.key], !(e.state == .done && o.streams > 0 && o.sent < o.size) {
+                    t = e
+                } else {
+                    // First sight of this download, or the same file downloaded again.
+                    t = Transfer(name: o.name, isDownload: false, peerName: o.clientName, localURL: nil, origin: .peerDownloading)
+                    servedRows[o.key] = t
+                    transfers.insert(t, at: 0)
+                }
+                if t.done != o.sent { t.done = o.sent }
+                if t.total != o.size { t.total = o.size }
+                if o.streams > 0 {
+                    if t.state != .running { t.state = .running }
+                } else if t.state == .running {
+                    if o.sent >= o.size { t.state = .done }
+                    else if Date().timeIntervalSince(o.updated) > 20 { t.state = .cancelled }
+                }
+            }
+            let live = Set(snapshot.map(\.key))
+            servedRows = servedRows.filter { live.contains($0.key) }
+        }
+        #if os(iOS)
+        let running = transfers.filter { $0.state == .running }
+        let busy = !running.isEmpty || importProgress != nil
+        var title = "LocalFiles"
+        if let p = importProgress { title = "Adding \(p.total) item\(p.total == 1 ? "" : "s") to share" }
+        else if running.contains(where: { $0.origin == .here && !$0.isDownload }) { title = "Sending files" }
+        else if running.contains(where: { $0.origin == .peerDownloading }) { title = "Sharing files" }
+        else if !running.isEmpty { title = "Receiving files" }
+        let names = Set(running.map(\.peerName)).sorted().joined(separator: ", ")
+        let subtitle = running.isEmpty ? "" : "\(running.count) file\(running.count == 1 ? "" : "s") · \(names)"
+        let done = running.reduce(Int64(0)) { $0 + max(0, $1.done) } + Int64(importProgress?.done ?? 0)
+        let total = running.reduce(Int64(0)) { $0 + max($1.done, $1.total) } + Int64(importProgress?.total ?? 0)
+        keeper.update(busy: busy, title: title, subtitle: subtitle, done: done, total: total)
+        // Don't let the screen lock while another device is using this iPhone or files are moving.
+        let wantAwake = keeper.appActive && (busy || (sharing && !connectedFrom.isEmpty))
+        if UIApplication.shared.isIdleTimerDisabled != wantAwake { UIApplication.shared.isIdleTimerDisabled = wantAwake }
+        #endif
+    }
+
+    /// Stops everything this device is sending or downloading (the system asked us to stop).
+    func cancelRunning() {
+        for t in transfers where t.state == .running && t.origin == .here { t.cancelToken.cancel() }
+    }
+
+    #if os(iOS)
+    /// Temporary copies of photos and files picked for "Send to a device"; deleted once sent.
+    static var outboxURL: URL { FileManager.default.temporaryDirectory.appendingPathComponent("Outbox", isDirectory: true) }
+    #endif
+
     // MARK: transfers
 
     /// Sends files to the first writable shared folder on a device that's already signed in.
@@ -544,11 +664,23 @@ final class AppModel: ObservableObject {
             let (roots, _) = try await c.roots()
             guard let r = roots.first(where: { !$0.readOnly }) else { return "\(c.peer.name) isn't accepting files: its shared folders are read-only." }
             let ts = await upload(c, root: r.id, dir: "", urls: urls)
+            cleanOutbox(urls)
             if let f = ts.first(where: { $0.state == .failed }) { return "Sending failed: \(f.error ?? "")" }
             return nil
         } catch {
+            cleanOutbox(urls)
             return error.localizedDescription
         }
+    }
+
+    /// Deletes temporary copies made for sending (photos picked on iPhone), so they don't take up space.
+    func cleanOutbox(_ urls: [URL]) {
+        #if os(iOS)
+        let box = Self.outboxURL.standardizedFileURL.path
+        for u in urls where u.standardizedFileURL.path.hasPrefix(box) {
+            try? FileManager.default.removeItem(at: u.deletingLastPathComponent())
+        }
+        #endif
     }
 
     var activeTransfers: Int { transfers.filter { $0.state == .running }.count }

@@ -86,6 +86,19 @@ class BrowserModel(val st: AppState, val peer: PeerInfo, val client: PeerClient)
 
     fun refresh() = if (results != null) search() else open(path)
 
+    private var quiet: Job? = null
+
+    /** Re-reads the open folder in the background so files added on the other device show up by themselves. */
+    fun quietRefresh() {
+        val r = root ?: return
+        if (loading || searching || results != null || selection.isNotEmpty() || error != null || quiet?.isActive == true) return
+        val p = path
+        quiet = st.scope.launch {
+            val list = runCatching { withContext(Dispatchers.IO) { client.list(r.id, p) } }.getOrNull() ?: return@launch
+            if (root?.id == r.id && path == p && !loading && results == null && list != entries) entries = list
+        }
+    }
+
     /** Back: clear selection, close search, then go up a folder. Returns false at the top. */
     fun back(): Boolean {
         when {

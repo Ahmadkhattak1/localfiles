@@ -63,6 +63,14 @@ struct BrowserView: View {
         .navigationTitle(client.peer.name)
         .toolbar { toolbar }
         .task { await loadRoots() }
+        .task(id: "\(root?.id ?? "")|\(path)") {
+            // Pick up files added or removed on the other device without a manual refresh.
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                if Task.isCancelled { return }
+                await quietRefresh()
+            }
+        }
         .dropDestination(for: URL.self) { urls, _ in
             guard writable, results == nil else { return false }
             Task { await send(urls) }
@@ -85,7 +93,7 @@ struct BrowserView: View {
             Button("Cancel", role: .cancel) {}
         }
         #if os(iOS)
-        .photosPicker(isPresented: $showPhotos, selection: $photos, matching: .any(of: [.images, .videos]))
+        .photosPicker(isPresented: $showPhotos, selection: $photos, matching: .any(of: [.images, .videos]), preferredItemEncoding: .current)
         .onChange(of: photos) { items in Task { await sendPhotos(items) } }
         #endif
         .quickLookPreview($preview)
@@ -285,6 +293,20 @@ struct BrowserView: View {
         loading = false
     }
 
+    /// Re-reads the open folder in the background; changes the list only if something changed.
+    func quietRefresh() async {
+        guard let root, results == nil, !loading, error == nil, selection.isEmpty else { return }
+        let at = path
+        guard let list = try? await client.list(root: root.id, path: at), at == path, results == nil, !loading else { return }
+        let sorted = list.sorted { a, b in
+            a.dir != b.dir ? a.dir : a.name.localizedStandardCompare(b.name) == .orderedAscending
+        }
+        guard sorted != entries else { return }
+        entries = sorted
+        status = "\(entries.filter(\.dir).count) folders, \(entries.filter { !$0.dir }.count) files"
+            + (writable ? " · drop files here to send them" : " · this folder is read-only")
+    }
+
     func up() async {
         if results != nil { results = nil; return }
         let parts = path.split(separator: "/")
@@ -406,14 +428,11 @@ struct BrowserView: View {
     #if os(iOS)
     func sendPhotos(_ items: [PhotosPickerItem]) async {
         guard !items.isEmpty else { return }
-        var urls: [URL] = []
-        status = "Preparing \(items.count) item(s)…"
-        for item in items {
-            if let m = try? await item.loadTransferable(type: PickedMedia.self) { urls.append(m.url) }
-        }
         photos = []
+        status = "Preparing \(items.count) item(s)…"
+        let urls = await model.importMedia(items, share: false)
         await send(urls)
-        for u in urls { try? FileManager.default.removeItem(at: u.deletingLastPathComponent()) }
+        model.cleanOutbox(urls)
     }
     #endif
 

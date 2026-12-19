@@ -43,6 +43,8 @@ interface ServerHost {
     fun trash(file: File): Boolean = file.deleteRecursively()
     fun trustedDevicesChanged(devices: List<TrustedDevice>) {}
     fun activity(message: String) {}
+    /** Another device sent [file] here; it is saved. */
+    fun received(clientName: String, file: File) {}
 }
 
 /** Serves this device's shared folders to other LocalFiles devices, over TLS (protocol v2). */
@@ -510,6 +512,7 @@ class FileServer(
             if (temp.length() != req.contentLength) throw HttpError(400, "Upload incomplete")
             val target = place(temp, dir, name, overwrite = false, mtime = null)
             log("${session.clientName} sent you ${target.name}")
+            runCatching { host.received(session.clientName, target) }
             return json(out, req, mapOf("name" to target.name, "path" to relOf(r, target)))
         } finally {
             temp.delete()
@@ -564,6 +567,7 @@ class FileServer(
             val dir = resolve(s.root, s.dirRel)
             val target = place(s.temp, dir, s.name, s.overwrite, s.mtime)
             log("${session.clientName} sent you ${target.name}")
+            runCatching { host.received(session.clientName, target) }
             return json(out, req, mapOf("offset" to s.offset, "done" to true, "name" to target.name, "path" to relOf(s.root, target)))
         }
     }

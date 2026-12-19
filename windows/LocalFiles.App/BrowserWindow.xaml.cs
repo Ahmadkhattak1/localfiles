@@ -38,6 +38,8 @@ public partial class BrowserWindow : Window
     List<RemoteEntry> _entries = [];
     List<RemoteEntry>? _results;
     bool _truncated;
+    readonly System.Windows.Threading.DispatcherTimer _refreshTimer;
+    bool _refreshing;
 
     public BrowserWindow(PeerClient client)
     {
@@ -47,9 +49,12 @@ public partial class BrowserWindow : Window
         DropText.Text = $"Drop to send to {client.Peer.Name}";
         HiddenBox.IsChecked = S.Settings.ShowHidden;
         SearchBox.TextChanged += (_, _) => SearchHint.Visibility = SearchBox.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
-        Loaded += async (_, _) => await LoadRoots();
+        // Pick up files added or removed on the other device without a manual refresh.
+        _refreshTimer = new System.Windows.Threading.DispatcherTimer(TimeSpan.FromSeconds(3),
+            System.Windows.Threading.DispatcherPriority.Background, async (_, _) => await QuietRefresh(), Dispatcher);
+        Loaded += async (_, _) => { await LoadRoots(); _refreshTimer.Start(); };
         S.BeginBrowsing(client.Peer.Id);
-        Closed += (_, _) => { _barTimer?.Stop(); S.EndBrowsing(client.Peer.Id); _c.Dispose(); };
+        Closed += (_, _) => { _refreshTimer.Stop(); _barTimer?.Stop(); S.EndBrowsing(client.Peer.Id); _c.Dispose(); };
     }
 
     void SetBusy(bool b, string? status = null)
@@ -112,6 +117,29 @@ public partial class BrowserWindow : Window
             AppState.ShowError(this, e.Message);
         }
         finally { SetBusy(false); }
+    }
+
+    /// Re-reads the open folder in the background and redraws only if something changed.
+    async Task QuietRefresh()
+    {
+        if (_refreshing || _root == null || _results != null || Busy.Visibility == Visibility.Visible ||
+            Files.SelectedItems.Count > 0 || WindowState == WindowState.Minimized) return;
+        _refreshing = true;
+        try
+        {
+            var root = _root;
+            var path = _path;
+            var list = await _c.ListAsync(root.Id, path);
+            if (root != _root || path != _path || _results != null || Files.SelectedItems.Count > 0) return;
+            var sorted = list.OrderBy(x => x.IsDir ? 0 : 1).ThenBy(x => x.Name, StringComparer.OrdinalIgnoreCase).ToList();
+            bool same = sorted.Count == _entries.Count && sorted.Zip(_entries).All(p =>
+                p.First.Path == p.Second.Path && p.First.Size == p.Second.Size && p.First.MTime == p.Second.MTime && p.First.IsDir == p.Second.IsDir);
+            if (same) return;
+            _entries = sorted;
+            Render();
+        }
+        catch { /* the device went away or is busy; try again next tick */ }
+        finally { _refreshing = false; }
     }
 
     void Render()

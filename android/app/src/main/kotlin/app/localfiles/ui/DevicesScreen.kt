@@ -1,6 +1,18 @@
 package app.localfiles.ui
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material.icons.outlined.PhoneAndroid
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -9,6 +21,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -67,6 +80,13 @@ fun DevicesScreen(modifier: Modifier) {
     var connecting by remember { mutableStateOf<String?>(null) }
     val peers = st.discovery.peers.values.sortedBy { it.name.lowercase() }
     st.trustedVersion // re-read trusted keys when they change
+    var askKind by remember { mutableStateOf(false) }
+    val pickMedia = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()) { uris ->
+        if (uris.isNotEmpty()) st.pendingShare = uris
+    }
+    val pickFiles = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) st.pendingShare = uris
+    }
 
     fun open(p: PeerInfo) {
         connecting = p.id
@@ -110,14 +130,28 @@ fun DevicesScreen(modifier: Modifier) {
                     }
                 }
             }
-            if (st.discovery.scanning) LinearProgressIndicator(Modifier.fillMaxWidth())
+            if (st.pendingShare.isEmpty()) {
+                Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    ActionTile("Send files", Icons.Outlined.Upload, Modifier.weight(1f),
+                        MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.onPrimaryContainer) { askKind = true }
+                    ActionTile(if (st.server != null) "This phone is shared" else "Share this phone", Icons.Outlined.PhoneAndroid, Modifier.weight(1f),
+                        GreenBg, Green) { Nav.home(3) }
+                }
+            }
+            if (st.discovery.scanning) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 8.dp))
             st.discovery.error?.let {
                 Text(it, Modifier.padding(16.dp), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             }
             if (peers.isEmpty()) {
                 EmptyState(Icons.Outlined.WifiFind, "Looking for devices…",
-                    "Open LocalFiles on your other devices and turn on sharing. They show up here when they're on the same Wi-Fi.\n\n" +
-                        "Not showing up? Tap Scan network, or add one by the address shown on it.")
+                    "Open LocalFiles on your other devices and turn on sharing. They show up here when they're on the same Wi-Fi.") {
+                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button({ st.discovery.scan() }, Modifier.fillMaxWidth(), enabled = !st.discovery.scanning) {
+                            Text(if (st.discovery.scanning) "Scanning…" else "Scan network", maxLines = 1)
+                        }
+                        OutlinedButton({ addError = null; adding = true }, Modifier.fillMaxWidth()) { Text("Add by address", maxLines = 1) }
+                    }
+                }
             } else {
                 LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     val live = peers.filter { st.connected[it.id] == true || it.id in st.connectedHere }
@@ -145,6 +179,20 @@ fun DevicesScreen(modifier: Modifier) {
                 }
             }
         }
+    }
+
+    if (askKind) {
+        AlertDialog(
+            onDismissRequest = { askKind = false },
+            title = { Text("What do you want to send?") },
+            text = { Text("Next, pick the device and the folder. Sending keeps going with the screen off.") },
+            confirmButton = {
+                TextButton({ askKind = false; pickMedia.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) }) {
+                    Text("Photos and videos")
+                }
+            },
+            dismissButton = { TextButton({ askKind = false; pickFiles.launch(arrayOf("*/*")) }) { Text("Files") } },
+        )
     }
 
     if (adding) {
@@ -207,6 +255,18 @@ private fun DeviceCard(p: PeerInfo, trusted: Boolean, status: String, busy: Bool
                     DropdownMenuItem({ Text(if (trusted) "Forget (ask for PIN next time)" else "Remove") }, { menu = false; onForget() })
                 }
             }
+        }
+    }
+}
+
+/** A large tappable tile: an icon over a one-line label, so text never squeezes the shape. */
+@Composable
+private fun ActionTile(label: String, icon: ImageVector, modifier: Modifier, container: Color, content: Color, onClick: () -> Unit) {
+    Surface(onClick = onClick, shape = RoundedCornerShape(16.dp), color = container, modifier = modifier.heightIn(min = 84.dp)) {
+        Column(Modifier.padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+            Icon(icon, null, Modifier.size(26.dp), tint = content)
+            Spacer(Modifier.height(6.dp))
+            Text(label, style = MaterialTheme.typography.labelLarge, color = content, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }

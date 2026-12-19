@@ -100,6 +100,7 @@ fun BrowserScreen(m: BrowserModel) {
     val searchFocus = remember { FocusRequester() }
 
     LaunchedEffect(m.message) { m.message?.let { snack.showSnackbar(it); m.message = null } }
+    LaunchedEffect(m) { while (true) { kotlinx.coroutines.delay(3000); m.quietRefresh() } }
 
     Scaffold(
         topBar = {
