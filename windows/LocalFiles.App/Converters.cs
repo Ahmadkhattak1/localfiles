@@ -29,18 +29,11 @@ public sealed class PeerStatusConverter : IValueConverter
         if (value is not LocalFiles.Core.PeerInfo peer || App.State == null) return "";
         if (p as string == "error") return App.State.LinkError(peer.Id) ?? "";
         bool to = App.State.IsConnectedTo(peer.Id), from = App.State.IsConnectedFrom(peer.Id);
-        if (p as string == "detail")
-            return (to, from) switch
-            {
-                (true, true) => "You can open its files, and it can open this PC's.",
-                (false, true) => "Click Open to open its files too.",
-                _ => "",
-            };
         return (to, from) switch
         {
-            (true, true) => "⇄  Sharing both ways",
-            (true, false) => "→  You can open its files",
-            (false, true) => "←  It can open this PC's files",
+            (true, true) => "⇄  Connected both ways",
+            (true, false) => "✓  Connected",
+            (false, true) => "↙  Connected to this PC",
             _ => "",
         };
     }

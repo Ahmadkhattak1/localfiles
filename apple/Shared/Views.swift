@@ -222,6 +222,22 @@ struct InfoButton: View {
 
 /// A small green dot before the text.
 /// A tight icon + text pair for small buttons (Label spreads them apart inside lists).
+/// A small green pill that says how a device is connected.
+struct LinkChip: View {
+    let icon: String
+    let text: String
+    var body: some View {
+        HStack(spacing: 3) {
+            Image(systemName: icon).font(.system(size: 9, weight: .bold))
+            Text(text).font(.caption.weight(.semibold)).lineLimit(1)
+        }
+        .padding(.horizontal, 7).padding(.vertical, 2)
+        .background(Capsule().fill(Color.green.opacity(0.16)))
+        .foregroundStyle(Color(red: 0.09, green: 0.45, blue: 0.2))
+        .fixedSize()
+    }
+}
+
 struct SmallAction: View {
     let icon: String
     let text: String
@@ -325,9 +341,12 @@ struct DevicesView: View {
                             HStack(spacing: 14) {
                                 Image(systemName: "desktopcomputer").font(.title2).frame(width: 40, height: 40)
                                     .background(Circle().fill(Color.green.opacity(0.18)))
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(c.name).font(.headline)
-                                    linkLine(icon: "arrow.left", text: "It can open this \(thisDevice)'s files", detail: "Tap to open its files too")
+                                VStack(alignment: .leading, spacing: 5) {
+                                    Text(c.name).font(.headline).lineLimit(1)
+                                    HStack(spacing: 6) {
+                                        LinkChip(icon: "arrow.down.left", text: "Connected to you")
+                                        Text(c.address).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                    }
                                 }
                                 Spacer()
                                 if connecting == c.address { ProgressView().controlSize(.small) } else { Image(systemName: "chevron.right").foregroundStyle(.tertiary) }
@@ -400,7 +419,6 @@ struct DevicesView: View {
         }
     }
 
-    private var thisDevice: String { deviceKind }
 
     /// One device. Connected ones say in plain words which way files can go.
     @ViewBuilder func peerRow(_ p: PeerInfo) -> some View {
@@ -410,23 +428,20 @@ struct DevicesView: View {
             HStack(spacing: 14) {
                 Image(systemName: p.symbol).font(.title2).frame(width: 40, height: 40)
                     .background(Circle().fill((to || from) ? Color.green.opacity(0.18) : Color.accentColor.opacity(0.15)))
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(p.name).font(.headline)
-                    if to && from {
-                        linkLine(icon: "arrow.left.arrow.right", text: "Sharing both ways", detail: "You can open its files, and it can open this \(thisDevice)'s")
-                    } else if to {
-                        linkLine(icon: "arrow.right", text: "You can open its files", detail: nil)
-                    } else if from {
-                        linkLine(icon: "arrow.left", text: "It can open this \(thisDevice)'s files", detail: "Tap to open its files too")
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(p.name).font(.headline).lineLimit(1)
+                    HStack(spacing: 6) {
+                        if to && from { LinkChip(icon: "arrow.left.arrow.right", text: "Both ways") }
+                        else if to { LinkChip(icon: "checkmark", text: "Connected") }
+                        else if from { LinkChip(icon: "arrow.down.left", text: "Connected to you") }
+                        Text("\(p.platformLabel) · \(p.address)").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        if model.savedPeers[p.id] != nil {
+                            Image(systemName: "checkmark.shield.fill").font(.caption).foregroundStyle(.secondary).accessibilityLabel("Trusted")
+                        }
                     }
                     if let err = model.linkErrors[p.id], !to {
-                        Text(err).font(.caption).foregroundStyle(.orange)
+                        Text(err).font(.caption).foregroundStyle(.orange).lineLimit(2)
                     }
-                    HStack(spacing: 4) {
-                        Text("\(p.platformLabel) · \(p.address)")
-                        if model.savedPeers[p.id] != nil { Image(systemName: "checkmark.shield").accessibilityLabel("Trusted") }
-                    }
-                    .font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
                 if connecting == p.id { ProgressView().controlSize(.small) } else { Image(systemName: "chevron.right").foregroundStyle(.tertiary) }
@@ -445,12 +460,6 @@ struct DevicesView: View {
         }
     }
 
-    func linkLine(icon: String, text: String, detail: String?) -> some View {
-        VStack(alignment: .leading, spacing: 1) {
-            Label(text, systemImage: icon).font(.subheadline.weight(.semibold)).foregroundStyle(.green)
-            if let detail { Text(detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
-        }
-    }
 
     /// Connected devices first, then the rest by name.
     var sortedPeers: [PeerInfo] {

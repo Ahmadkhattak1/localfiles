@@ -62,7 +62,7 @@ public partial class MainWindow : Window
             .ThenBy(p => p.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
         var incoming = S.IncomingOnly;
         IncomingCard.Visibility = incoming.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-        IncomingText.Text = string.Join("\n", incoming.Select(c => $"←  {c.Name} can open this PC's files ({c.Address})"));
+        IncomingText.Text = string.Join("\n", incoming.Select(c => $"↙  {c.Name} · {c.Address}"));
         if (S.Peers.Count == 0 && incoming.Count > 0) NoDevices.Visibility = Visibility.Collapsed;
         FirewallCard.Visibility = S.Sharing && !Firewall.IsAllowed() ? Visibility.Visible : Visibility.Collapsed;
         var targets = S.ClipboardTargets;

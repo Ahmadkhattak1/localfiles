@@ -29,6 +29,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Computer
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Upload
@@ -162,10 +163,17 @@ fun DevicesScreen(modifier: Modifier) {
                             }
                         }, shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
                             Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Surface(shape = RoundedCornerShape(12.dp), color = GreenBg) {
+                                    Icon(Icons.Outlined.Computer, null, Modifier.padding(10.dp).size(28.dp), tint = Green)
+                                }
+                                Spacer(Modifier.width(16.dp))
                                 Column(Modifier.weight(1f)) {
-                                    Text(c.name, style = MaterialTheme.typography.titleMedium)
-                                    Text("← It can open this phone's files", style = MaterialTheme.typography.labelLarge, color = Green)
-                                    Text("Tap to open its files too · ${c.address}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text(c.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Spacer(Modifier.height(4.dp))
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        LinkChip("↙ Connected to you"); Spacer(Modifier.width(8.dp))
+                                        Text(c.address, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                                    }
                                 }
                                 if (connecting == c.address) CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
                             }
@@ -221,6 +229,13 @@ fun DevicesScreen(modifier: Modifier) {
 }
 
 @Composable
+private fun LinkChip(text: String) {
+    Surface(shape = RoundedCornerShape(50), color = GreenBg) {
+        Text(text, Modifier.padding(horizontal = 8.dp, vertical = 2.dp), style = MaterialTheme.typography.labelMedium, color = Green, maxLines = 1)
+    }
+}
+
+@Composable
 private fun SectionLabel(text: String) {
     Text(text, Modifier.padding(start = 4.dp, top = 6.dp), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
@@ -230,18 +245,19 @@ private fun SectionLabel(text: String) {
 private fun PeerItem(p: PeerInfo, st: AppState, busy: Boolean, onClick: () -> Unit) {
     val to = st.connected[p.id] == true
     val from = p.id in st.connectedHere
-    val (status, detail) = when {
-        to && from -> "⇄ Sharing both ways" to "You can open its files, and it can open this phone's."
-        to -> "→ You can open its files" to ""
-        from -> "← It can open this phone's files" to "Tap to open its files too."
-        else -> (st.connectErrors[p.id]?.takeIf { it != "PIN needed" }?.let { "Can't connect: $it" } ?: "") to ""
+    val status = when {
+        to && from -> "⇄ Both ways"
+        to -> "✓ Connected"
+        from -> "↙ Connected to you"
+        else -> ""
     }
-    DeviceCard(p, trusted = st.settings.peerKey(p.id) != null, status = status, detail = detail, busy = busy, onClick = onClick,
+    val error = st.connectErrors[p.id]?.takeIf { !to && it != "PIN needed" }?.let { "Can't connect: $it" } ?: ""
+    DeviceCard(p, trusted = st.settings.peerKey(p.id) != null, status = status, error = error, busy = busy, onClick = onClick,
         onForget = { st.forgetPeer(p); st.discovery.forget(p) })
 }
 
 @Composable
-private fun DeviceCard(p: PeerInfo, trusted: Boolean, status: String, detail: String, busy: Boolean, onClick: () -> Unit, onForget: () -> Unit) {
+private fun DeviceCard(p: PeerInfo, trusted: Boolean, status: String, error: String, busy: Boolean, onClick: () -> Unit, onForget: () -> Unit) {
     var menu by remember { mutableStateOf(false) }
     Card(
         Modifier.fillMaxWidth().clickable(onClick = onClick),
@@ -254,17 +270,18 @@ private fun DeviceCard(p: PeerInfo, trusted: Boolean, status: String, detail: St
             }
             Spacer(Modifier.width(16.dp))
             Column(Modifier.weight(1f)) {
-                Text(p.name, style = MaterialTheme.typography.titleMedium)
-                if (status.isNotEmpty()) Text(status, style = MaterialTheme.typography.labelLarge,
-                    color = if (status.startsWith("Can't connect")) MaterialTheme.colorScheme.error else Green)
-                if (detail.isNotEmpty()) Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(p.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Spacer(Modifier.height(4.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("${p.platformLabel} · ${p.address}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (status.isNotEmpty()) { LinkChip(status); Spacer(Modifier.width(8.dp)) }
+                    Text("${p.platformLabel} · ${p.address}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                     if (trusted) {
                         Spacer(Modifier.width(6.dp))
-                        Icon(Icons.Outlined.VerifiedUser, "Trusted", Modifier.size(14.dp), tint = MaterialTheme.colorScheme.primary)
+                        Icon(Icons.Outlined.VerifiedUser, "Trusted", Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
+                if (error.isNotEmpty()) Text(error, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error, maxLines = 2)
             }
             if (busy) CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
             Box {

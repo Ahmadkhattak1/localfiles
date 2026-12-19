@@ -125,7 +125,6 @@
                                         <StackPanel VerticalAlignment="Center">
                                             <TextBlock Text="{Binding Name}" FontWeight="SemiBold" FontSize="15"/>
                                             <TextBlock Text="{Binding Converter={StaticResource PeerStatus}}" Foreground="#16A34A" FontWeight="SemiBold" Margin="0,2,0,0" TextWrapping="Wrap"/>
-                                            <TextBlock Text="{Binding Converter={StaticResource PeerStatus}, ConverterParameter=detail}" Style="{StaticResource Sub}" TextWrapping="Wrap"/>
                                             <TextBlock Text="{Binding Converter={StaticResource PeerStatus}, ConverterParameter=error}" Foreground="#B45309" FontSize="12"/>
                                             <TextBlock Style="{StaticResource Sub}">
                                                 <Run Text="{Binding PlatformLabel, Mode=OneWay}"/><Run Text=" · "/><Run Text="{Binding Address, Mode=OneWay}"/><Run Text=" · drop files here to send"/>
