@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material.icons.outlined.PhoneAndroid
 import androidx.compose.material3.Button
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.TextButton
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextOverflow
@@ -73,7 +74,11 @@ fun DevicesScreen(modifier: Modifier) {
     var pinBusy by remember { mutableStateOf(false) }
     var pinError by remember { mutableStateOf<String?>(null) }
     var connecting by remember { mutableStateOf<String?>(null) }
-    val peers = st.discovery.peers.values.sortedBy { it.name.lowercase() }
+    st.connectedHere // refresh with the check-ins
+    // Connected devices first, then the rest by name.
+    val peers = st.discovery.peers.values.sortedWith(compareBy({ !(st.connected[it.id] == true || it.id in st.connectedHere) }, { it.name.lowercase() }))
+    // Devices signed in to this phone that discovery hasn't found (yet).
+    val incoming = st.server?.connectedList.orEmpty().filter { c -> peers.none { it.id == c.id || it.address == c.address } }
     st.trustedVersion // re-read trusted keys when they change
 
     fun open(p: PeerInfo) {
@@ -127,7 +132,7 @@ fun DevicesScreen(modifier: Modifier) {
             st.discovery.error?.let {
                 Text(it, Modifier.padding(16.dp), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             }
-            if (peers.isEmpty()) {
+            if (peers.isEmpty() && incoming.isEmpty()) {
                 EmptyState(Icons.Outlined.WifiFind, "Looking for devices…",
                     "Open LocalFiles on your other devices and turn on sharing. They show up here when they're on the same Wi-Fi.") {
                     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -152,6 +157,26 @@ fun DevicesScreen(modifier: Modifier) {
                             }
                         }
                     }
+                    items(incoming, key = { "in:" + (it.id ?: it.address) }) { c ->
+                        Card(Modifier.fillMaxWidth().clickable {
+                            connecting = c.address
+                            scope.launch {
+                                val err = st.discovery.addManual(c.address)
+                                val p = st.discovery.peers.values.firstOrNull { it.id == c.id || it.address == c.address }
+                                connecting = null
+                                if (err == null && p != null) open(p)
+                                else snack.showSnackbar("${c.name} didn't answer at ${c.address}. Turn on sharing there to open it from here.")
+                            }
+                        }, shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
+                            Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(c.name, style = MaterialTheme.typography.titleMedium)
+                                    Text("Connected to this phone · ${c.address}", style = MaterialTheme.typography.labelMedium, color = Green)
+                                }
+                                if (connecting == c.address) CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
+                            }
+                        }
+                    }
                     items(peers, key = { it.id }) { p ->
                         val status = listOfNotNull(
                             "Connected".takeIf { st.connected[p.id] == true },
@@ -160,6 +185,14 @@ fun DevicesScreen(modifier: Modifier) {
                         ).joinToString(" · ")
                         DeviceCard(p, trusted = st.settings.peerKey(p.id) != null, status = status, busy = connecting == p.id, onClick = { open(p) },
                             onForget = { st.forgetPeer(p); st.discovery.forget(p) })
+                    }
+                    // Found or connected: finding more is a small row, not the big buttons.
+                    item {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+                            TextButton({ st.discovery.scan() }, enabled = !st.discovery.scanning) { Text(if (st.discovery.scanning) "Scanning…" else "Scan network") }
+                            Spacer(Modifier.width(8.dp))
+                            TextButton({ addError = null; adding = true }) { Text("Add by address") }
+                        }
                     }
                 }
             }

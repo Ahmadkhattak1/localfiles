@@ -23,6 +23,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 import javax.net.ssl.SSLServerSocket
 import javax.net.ssl.SSLSocket
 
+data class ConnectedClient(val id: String?, val name: String, val address: String)
+
 data class SharedRoot(val id: String, val name: String, val dir: File, val readOnly: Boolean = false)
 
 data class TrustedDevice(val clientId: String, val clientName: String, val deviceKey: String, val addedAt: Long, val lastSeen: Long) {
@@ -96,6 +98,8 @@ class FileServer(
     val connectedClients: List<String> get() = recent().map { "${it.clientName} (${it.address})" }.distinct()
     /** Device ids of those clients, so the UI can show "Connected to this device". */
     val connectedClientIds: Set<String> get() = recent().mapNotNull { it.clientId }.toSet()
+    /** Devices signed in here recently, one entry per device. */
+    val connectedList: List<ConnectedClient> get() = recent().map { ConnectedClient(it.clientId, it.clientName, it.address) }.distinctBy { it.id ?: "${it.name}@${it.address}" }
 
     fun removeTrusted(clientId: String) {
         trustedDevices.remove(clientId)

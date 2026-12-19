@@ -265,7 +265,9 @@ struct DevicesView: View {
                     Text("Scanning the network…").foregroundStyle(.secondary)
                 }
             }
-            if discovery.peers.isEmpty {
+            let incomingOnly = model.connectedFrom.filter { c in !discovery.peers.contains { $0.id == c.clientId } }
+            // Big "find devices" help only while nothing is found or connected; after that it moves to a small row.
+            if discovery.peers.isEmpty && incomingOnly.isEmpty {
                 VStack(spacing: 12) {
                     Image(systemName: "wifi").font(.system(size: 36)).foregroundStyle(.secondary)
                     Text("Looking for devices…").font(.headline)
@@ -298,7 +300,6 @@ struct DevicesView: View {
                 .listRowBackground(Color.clear)
                 #endif
             }
-            let incomingOnly = model.connectedFrom.filter { c in !discovery.peers.contains { $0.id == c.clientId } }
             let links = connectedLines(incomingOnly)
             if !links.isEmpty {
                 Section {
@@ -314,13 +315,22 @@ struct DevicesView: View {
                 .listRowBackground(Color.green.opacity(0.12))
             }
             if !incomingOnly.isEmpty {
-                Section("Also connected to this device") {
+                Section("Connected to this device") {
                     ForEach(incomingOnly, id: \.self) { c in
-                        Label("\(c.name) · \(c.address)", systemImage: "circle.fill").labelStyle(StatusLabelStyle()).foregroundStyle(.primary)
+                        // It found us but we didn't find it: tap to look it up by its address and open it.
+                        Button { Task { await openIncoming(c) } } label: {
+                            HStack {
+                                Label("\(c.name) · \(c.address)", systemImage: "circle.fill").labelStyle(StatusLabelStyle()).foregroundStyle(.primary)
+                                Spacer()
+                                if connecting == c.address { ProgressView().controlSize(.small) } else { Image(systemName: "chevron.right").foregroundStyle(.tertiary) }
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
                     }
                 }
             }
-            ForEach(discovery.peers) { p in
+            ForEach(sortedPeers) { p in
                 Button { Task { await connect(p) } } label: {
                     HStack(spacing: 14) {
                         Image(systemName: p.symbol).font(.title2).frame(width: 40, height: 40)
@@ -356,13 +366,23 @@ struct DevicesView: View {
             }
             #if os(iOS)
             Section {
+                if !(discovery.peers.isEmpty && incomingOnly.isEmpty) {
+                    // Found or connected: finding more is a small row, not the big empty-state buttons.
+                    HStack(spacing: 18) {
+                        Button { Task { await scan() } } label: { Label("Scan network", systemImage: "magnifyingglass") }
+                            .disabled(discovery.scanning)
+                        Button { askAddress = true } label: { Label("Add by IP", systemImage: "plus") }
+                    }
+                    .buttonStyle(.borderless).font(.callout).lineLimit(1)
+                    .frame(maxWidth: .infinity)
+                }
                 HStack {
                     Spacer()
                     SecureBadge(text: "Private and encrypted")
                     Spacer()
                 }
-                .listRowBackground(Color.clear)
             }
+            .listRowBackground(Color.clear)
             #endif
         }
         .navigationTitle("Devices")
@@ -392,6 +412,27 @@ struct DevicesView: View {
                 Task { await login(p, pin: pin, remember: remember) }
             }
         }
+    }
+
+    /// Connected devices first, then the rest by name.
+    var sortedPeers: [PeerInfo] {
+        discovery.peers.sorted { a, b in
+            let ca = status(a) != nil, cb = status(b) != nil
+            return ca != cb ? ca : a.name.localizedStandardCompare(b.name) == .orderedAscending
+        }
+    }
+
+    /// A device that connected to us but that discovery hasn't found: add it by address, then open it.
+    func openIncoming(_ c: FileServer.ActiveClient) async {
+        connecting = c.address
+        defer { connecting = nil }
+        if let p = discovery.peers.first(where: { $0.id == c.clientId }) { connecting = nil; await connect(p); return }
+        guard let p = await model.addManualPeer(c.address) else {
+            alert = "\(c.name) didn't answer at \(c.address). Turn on sharing there to open it from here."
+            return
+        }
+        connecting = nil
+        await connect(p)
     }
 
     func connectedLines(_ incomingOnly: [FileServer.ActiveClient]) -> [String] {
