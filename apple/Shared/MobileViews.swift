@@ -447,10 +447,17 @@ struct SharedFilesView: View {
 
     private func id(at p: CGPoint) -> String? { frames.first { $0.value.contains(p) }?.key }
 
+    /// Icons in one fixed-width column, so every row's text starts at the same place.
+    private func rowIcon(_ name: String) -> some View {
+        Image(systemName: name).font(.body).foregroundStyle(Color.accentColor).frame(width: 24)
+    }
+
     /// Sharing on/off and the PIN, always in view, with a clearly labelled way to the other settings.
     private var status: some View {
         VStack(spacing: 0) {
             Toggle(isOn: Binding(get: { model.sharing }, set: { $0 ? model.startSharing() : model.stopSharing() })) {
+                HStack(spacing: 12) {
+                    rowIcon("antenna.radiowaves.left.and.right")
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Share this \(deviceKind)").font(.headline)
                     if model.sharing {
@@ -459,19 +466,20 @@ struct SharedFilesView: View {
                         Text("Off: your devices can't see this \(deviceKind)").font(.subheadline).foregroundStyle(.secondary)
                     }
                 }
+                }
             }
             .tint(.green)
             .padding(14)
-            Divider().padding(.leading, 14)
+            Divider().padding(.leading, 50)
             Toggle(isOn: Binding(get: { model.clipboardEnabled }, set: model.setClipboardEnabled)) {
-                Label("Share clipboard", systemImage: "doc.on.clipboard")
+                HStack(spacing: 12) { rowIcon("doc.on.clipboard"); Text("Share clipboard") }
             }
             .tint(.green)
             .padding(14)
-            Divider().padding(.leading, 14)
+            Divider().padding(.leading, 50)
             NavigationLink { ShareView() } label: {
                 HStack {
-                    Label("Name, PIN and trusted devices", systemImage: "gearshape")
+                    HStack(spacing: 12) { rowIcon("gearshape"); Text("Name, PIN and trusted devices").lineLimit(1) }
                     Spacer()
                     Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
                 }

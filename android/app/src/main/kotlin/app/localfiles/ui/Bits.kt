@@ -54,9 +54,10 @@ private const val ENCRYPTION_TEXT =
 fun EncryptedPill(label: String = "Encrypted", modifier: Modifier = Modifier) {
     var open by remember { mutableStateOf(false) }
     Surface(shape = RoundedCornerShape(50), color = GreenBg, modifier = modifier.clickable { open = true }) {
-        Row(Modifier.padding(horizontal = 10.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        // The icon has its own inner margin, so the left padding is a little smaller to look even.
+        Row(Modifier.padding(start = 8.dp, end = 10.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Outlined.Lock, null, Modifier.size(14.dp), tint = Green)
-            Spacer(Modifier.width(4.dp))
+            Spacer(Modifier.width(3.dp))
             Text(label, style = MaterialTheme.typography.labelMedium, color = Green)
         }
     }

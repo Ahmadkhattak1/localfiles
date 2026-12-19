@@ -84,7 +84,7 @@
                     <TextBlock Text="Devices on this network" Style="{StaticResource H1}" Margin="0,0,12,12"/>
                     <Border Style="{StaticResource SecurePill}" Margin="0,0,0,12" ToolTip="Everything LocalFiles sends (file lists, files, clipboard, the PIN check) is encrypted with TLS, so others on the network can't read it. Each device has its own certificate, and a trusted device is refused if its certificate ever changes. The PIN itself never crosses the network.">
                         <StackPanel Orientation="Horizontal">
-                            <TextBlock FontFamily="{StaticResource Icons}" Text="&#xE72E;" Foreground="#166534" FontSize="12" VerticalAlignment="Center" Margin="0,0,5,0"/>
+                            <TextBlock FontFamily="{StaticResource Icons}" Text="&#xE72E;" Foreground="#166534" FontSize="11" VerticalAlignment="Center" Margin="0,1,4,0"/>
                             <TextBlock Text="Encrypted" Foreground="#166534" FontSize="12" FontWeight="SemiBold"/>
                         </StackPanel>
                     </Border>
@@ -147,7 +147,7 @@
                     <TextBlock Text="Share this PC" Style="{StaticResource H1}" Margin="0,0,12,0"/>
                     <Border Style="{StaticResource SecurePill}" ToolTip="Everything LocalFiles sends (file lists, files, clipboard, the PIN check) is encrypted with TLS, so others on the network can't read it. Each device has its own certificate, and a trusted device is refused if its certificate ever changes. The PIN itself never crosses the network.">
                         <StackPanel Orientation="Horizontal">
-                            <TextBlock FontFamily="{StaticResource Icons}" Text="&#xE72E;" Foreground="#166534" FontSize="12" VerticalAlignment="Center" Margin="0,0,5,0"/>
+                            <TextBlock FontFamily="{StaticResource Icons}" Text="&#xE72E;" Foreground="#166534" FontSize="11" VerticalAlignment="Center" Margin="0,1,4,0"/>
                             <TextBlock Text="Encrypted · only your devices with the PIN" Foreground="#166534" FontSize="12" FontWeight="SemiBold"/>
                         </StackPanel>
                     </Border>

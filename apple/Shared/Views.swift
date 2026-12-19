@@ -193,9 +193,12 @@ struct SecureBadge: View {
     @State private var show = false
     var body: some View {
         Button { show.toggle() } label: {
-            Label(text, systemImage: "lock.fill")
-                .font(.caption.weight(.semibold))
-                .padding(.horizontal, 8).padding(.vertical, 3)
+            // A tight HStack, not a Label: Label leaves a wide gap after the icon.
+            HStack(spacing: 4) {
+                Image(systemName: "lock.fill").font(.system(size: 10, weight: .semibold))
+                Text(text).font(.caption.weight(.semibold)).lineLimit(1)
+            }
+                .padding(.leading, 8).padding(.trailing, 9).padding(.vertical, 3)
                 .background(Capsule().fill(Color.green.opacity(0.18)))
                 .foregroundStyle(Color(red: 0.09, green: 0.4, blue: 0.2))
         }
