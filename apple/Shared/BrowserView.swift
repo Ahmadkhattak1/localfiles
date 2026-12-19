@@ -61,6 +61,13 @@ struct BrowserView: View {
             }
         }
         .navigationTitle(client.peer.name)
+        #if os(iOS)
+        // A compact bar: the device name sits at the top with a small lock, and no tall empty title area.
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .principal) { SecureTitle(name: client.peer.name) }
+        }
+        #endif
         .toolbar { toolbar }
         .task { await loadRoots() }
         .task(id: "\(root?.id ?? "")|\(path)") {
@@ -135,7 +142,9 @@ struct BrowserView: View {
                 }
                 .padding(7)
                 .background(RoundedRectangle(cornerRadius: 8).fill(Color.secondary.opacity(0.12)))
+                #if os(macOS)
                 SecureBadge(text: "Encrypted connection")
+                #endif
             }
             if results == nil {
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -564,3 +573,26 @@ struct ThumbView: View {
         #endif
     }
 }
+
+#if os(iOS)
+/// The device name in the navigation bar with a small green lock. Tapping it explains the encryption.
+struct SecureTitle: View {
+    let name: String
+    @State private var show = false
+    var body: some View {
+        Button { show = true } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "lock.fill")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Color.green)
+                Text(name).font(.headline).foregroundStyle(.primary).lineLimit(1)
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(name), encrypted connection")
+        .alert("Encrypted connection", isPresented: $show) {
+            Button("OK", role: .cancel) {}
+        } message: { Text(encryptionExplainer) }
+    }
+}
+#endif
